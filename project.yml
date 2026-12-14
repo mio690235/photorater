@@ -2,7 +2,7 @@ name: PhotoRater
 options:
   bundleIdPrefix: com.mio
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "16.0"
   createIntermediateGroups: true
 
 targets:
@@ -11,11 +11,12 @@ targets:
     platform: iOS
     sources:
       - path: .
+        includes:
+          - "**/*.swift"
         excludes:
-          - "*.md"
-          - "project.yml"
-          - "Info.plist"
           - ".github"
+          - "*.sample"
+          - ".git"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mio.photorater
