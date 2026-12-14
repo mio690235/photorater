@@ -94,9 +94,9 @@ struct ReviewView: View {
             }
             .onChange(of: filter) { _ in selection.removeAll() }
             .onChange(of: library.dataVersion) { _ in
-                selection = selection.filter { id in
+                selection = Set(selection.filter { id in
                     library.indexByID[id] != nil && store.rating(for: id) == filter
-                }
+                })
             }
         }
     }

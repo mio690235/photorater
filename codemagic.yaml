@@ -8,30 +8,46 @@ workflows:
     scripts:
       - name: 安装 XcodeGen
         script: |
+          set -e
           which xcodegen || brew install xcodegen
 
       - name: 生成 Xcode 工程
         script: |
+          set -e
           xcodegen generate
 
       - name: 未签名编译
         script: |
+          set -e
+          rm -rf dd
           xcodebuild \
             -project PhotoRater.xcodeproj \
-            -target PhotoRater \
+            -scheme PhotoRater \
             -configuration Release \
             -sdk iphoneos \
+            -derivedDataPath dd \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            CONFIGURATION_BUILD_DIR="$PWD/out"
-          ls -la out
+            CODE_SIGN_IDENTITY=""
+          echo "=== 编译产物目录 ==="
+          find dd/Build/Products -name "*.app" -type d -exec ls -la {} \;
 
       - name: 打包成 ipa
         script: |
+          set -e
+          APP=$(find dd/Build/Products -name "PhotoRater.app" -type d | head -1)
+          echo "APP=$APP"
+          test -n "$APP" || { echo "错误：未找到 PhotoRater.app"; exit 1; }
+          echo "=== .app 内容 ==="
+          ls -la "$APP"
+          test -f "$APP/PhotoRater" || { echo "错误：可执行文件 PhotoRater 缺失，打包中止"; exit 1; }
+          file "$APP/PhotoRater"
+          rm -rf Payload PhotoRater.ipa
           mkdir -p Payload
-          cp -R out/PhotoRater.app Payload/
+          cp -R "$APP" Payload/
           zip -qry PhotoRater.ipa Payload
+          echo "=== ipa 条目清单 ==="
+          unzip -l PhotoRater.ipa
           ls -lh PhotoRater.ipa
 
     artifacts:
