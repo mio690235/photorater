@@ -22,12 +22,15 @@ struct ReviewView: View {
     @State private var confirming = false
     @State private var working = false
     @State private var showAlbumSheet = false
+    @State private var showTypeSheet = false
     @State private var cellFrames: [String: CGRect] = [:]
     @State private var isSelecting = false
     @State private var selectMode = true
     @State private var touchedIDs: Set<String> = []
     @State private var showIntervalSheet = false
     @State private var showSortSheet = false
+
+    @State private var chipOrder: [String] = ChipOrder.load()
 
     private var candidates: [PhotoItem] {
         library.flatItems.filter { store.rating(for: $0.id) == filter }
@@ -72,6 +75,7 @@ struct ReviewView: View {
             .sheet(isPresented: $showAlbumSheet) { AlbumSheetView() }
             .sheet(isPresented: $showIntervalSheet) { IntervalSheetView() }
             .sheet(isPresented: $showSortSheet) { SortSheetView() }
+            .sheet(isPresented: $showTypeSheet) { TypeSheetView() }
             .alert("删除 \(selection.count) 个文件？", isPresented: $confirming) {
                 Button("删除", role: .destructive) {
                     Task { await performDelete() }
@@ -110,20 +114,8 @@ struct ReviewView: View {
             .pickerStyle(.segmented)
             .padding(.horizontal, 12)
 
-            HStack(spacing: 6) {
-                FilterChip(label: "相册", value: library.selectedAlbumTitle) {
-                    showAlbumSheet = true
-                }
-                FilterChip(label: "间隔",
-                           value: library.clusterSeconds > 0
-                               ? "\(Int(library.clusterSeconds)) 秒" : "不分组") {
-                    showIntervalSheet = true
-                }
-                FilterChip(label: "排序", value: library.sortMode.title) {
-                    showSortSheet = true
-                }
-            }
-            .padding(.top, 2)
+            chipRow
+                .padding(.top, 2)
 
             Text("本组 \(candidates.count) 个 · 点选单张，或按住拖过一片连续多选")
                 .font(.caption2)
@@ -131,6 +123,34 @@ struct ReviewView: View {
                 .multilineTextAlignment(.center)
         }
         .padding(.vertical, 8)
+    }
+
+    private var chipItemsByID: [String: FilterChipItem] {
+        let intervalText = library.clusterSeconds > 0
+            ? "\(Int(library.clusterSeconds)) 秒" : "不分组"
+        let typeText = library.enabledCategories.count == MediaCategory.allCases.count
+            ? "全部" : "\(library.enabledCategories.count) 类"
+
+        return [
+            "album": FilterChipItem(id: "album", label: "相册", value: library.selectedAlbumTitle) {
+                showAlbumSheet = true
+            },
+            "interval": FilterChipItem(id: "interval", label: "间隔", value: intervalText) {
+                showIntervalSheet = true
+            },
+            "sort": FilterChipItem(id: "sort", label: "排序", value: library.sortMode.title) {
+                showSortSheet = true
+            },
+            "type": FilterChipItem(id: "type", label: "类型", value: typeText) {
+                showTypeSheet = true
+            }
+        ]
+    }
+
+    private var chipRow: some View {
+        ChipOrderRow(order: $chipOrder, itemsByID: chipItemsByID) {
+            ChipOrder.save(chipOrder)
+        }
     }
 
     // MARK: 网格

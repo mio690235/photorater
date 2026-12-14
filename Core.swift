@@ -73,6 +73,24 @@ enum MediaKind: Equatable {
     }
 }
 
+// MARK: - 顶部入口顺序（两页共用，本地记忆）
+
+enum ChipOrder {
+    static let keys = ["album", "interval", "sort", "type"]
+
+    static func load() -> [String] {
+        if let saved = UserDefaults.standard.array(forKey: "chipOrder") as? [String] {
+            let filtered = saved.filter { keys.contains($0) }
+            if Set(filtered) == Set(keys), !filtered.isEmpty { return filtered }
+        }
+        return keys
+    }
+
+    static func save(_ order: [String]) {
+        UserDefaults.standard.set(order, forKey: "chipOrder")
+    }
+}
+
 // MARK: - 数据模型
 
 struct PhotoItem: Identifiable, Hashable {
@@ -203,9 +221,6 @@ final class PhotoLibrary: ObservableObject {
     /// 拍摄时间差在这个秒数内视为「相似」，0 表示不分组
     @Published private(set) var clusterSeconds: Double =
         (UserDefaults.standard.object(forKey: "clusterSeconds") as? Double) ?? 5
-    /// 最多加载多少张
-    @Published private(set) var loadLimit: Int =
-        (UserDefaults.standard.object(forKey: "loadLimit") as? Int) ?? 2000
 
     /// 时间倒序的原始序列，聚类与排序都基于它
     private var timeOrdered: [PhotoItem] = []
@@ -297,21 +312,26 @@ final class PhotoLibrary: ObservableObject {
             result = PHAsset.fetchAssets(with: options)
         }
 
-        let cap = min(result.count, loadLimit)
-        var items: [PhotoItem] = []
-        items.reserveCapacity(cap)
-        result.enumerateObjects { asset, idx, stop in
-            if idx >= cap { stop.pointee = true; return }
-            let item = PhotoItem(asset: asset, kind: MediaKind.detect(asset))
-            guard self.enabledCategories.contains(item.kind.category) else { return }
-            items.append(item)
+        Task { @MainActor in
+            let items = await Self.classify(result: result)
+            self.timeOrdered = items
+            self.buildClusterMap()
+            self.applySort()
+            self.loading = false
+            self.dataVersion += 1
         }
+    }
 
-        timeOrdered = items
-        buildClusterMap()
-        applySort()
-        loading = false
-        dataVersion = dataVersion + 1
+    /// 分类放到后台线程，避免卡主线程
+    private static func classify(result: PHFetchResult<PHAsset>) async -> [PhotoItem] {
+        await Task.detached {
+            var items: [PhotoItem] = []
+            items.reserveCapacity(result.count)
+            result.enumerateObjects { asset, _, _ in
+                items.append(PhotoItem(asset: asset, kind: MediaKind.detect(asset)))
+            }
+            return items
+        }.value
     }
 
     // MARK: 相似分组（始终按拍摄时间，与展示顺序无关）
@@ -359,11 +379,17 @@ final class PhotoLibrary: ObservableObject {
         dataVersion = dataVersion + 1
     }
 
+    /// 按当前勾选的类型在内存里过滤，不重新读取相册
+    private var filteredItems: [PhotoItem] {
+        timeOrdered.filter { enabledCategories.contains($0.kind.category) }
+    }
+
     private func applySort() {
+        let base = filteredItems
         switch sortMode {
-        case .newest: flatItems = timeOrdered
-        case .oldest: flatItems = Array(timeOrdered.reversed())
-        case .random: flatItems = timeOrdered.shuffled()
+        case .newest: flatItems = base
+        case .oldest: flatItems = Array(base.reversed())
+        case .random: flatItems = base.shuffled()
         }
         var map: [String: Int] = [:]
         map.reserveCapacity(flatItems.count)
@@ -380,12 +406,6 @@ final class PhotoLibrary: ObservableObject {
         dataVersion = dataVersion + 1
     }
 
-    func setLimit(_ limit: Int) {
-        loadLimit = limit
-        UserDefaults.standard.set(limit, forKey: "loadLimit")
-        reload()
-    }
-
     // MARK: 文件类型筛选
 
     func isEnabled(_ category: MediaCategory) -> Bool {
@@ -400,14 +420,16 @@ final class PhotoLibrary: ObservableObject {
             enabledCategories.insert(category)
         }
         persistCategories()
-        reload()
+        applySort()
+        dataVersion += 1
     }
 
     func setCategories(_ categories: Set<MediaCategory>) {
         guard !categories.isEmpty else { return }
         enabledCategories = categories
         persistCategories()
-        reload()
+        applySort()
+        dataVersion += 1
     }
 
     private func persistCategories() {
@@ -460,14 +482,20 @@ final class ThumbnailLoader {
         cache.countLimit = 400
     }
 
-    func image(for asset: PHAsset, size: CGSize) async -> UIImage? {
-        let key = "\(asset.localIdentifier)#\(Int(size.width))x\(Int(size.height))" as NSString
+    func image(for asset: PHAsset, size: CGSize, highQuality: Bool = false) async -> UIImage? {
+        let q = highQuality ? "hq" : "fq"
+        let key = "\(asset.localIdentifier)#\(q)#\(Int(size.width))x\(Int(size.height))" as NSString
         if let hit = cache.object(forKey: key) { return hit }
 
         return await withCheckedContinuation { (continuation: CheckedContinuation<UIImage?, Never>) in
             let options = PHImageRequestOptions()
-            options.deliveryMode = .opportunistic
-            options.resizeMode = .fast
+            if highQuality {
+                options.deliveryMode = .highQualityFormat
+                options.resizeMode = .exact
+            } else {
+                options.deliveryMode = .opportunistic
+                options.resizeMode = .fast
+            }
             options.isNetworkAccessAllowed = true
 
             var finished = false
@@ -478,18 +506,22 @@ final class ThumbnailLoader {
                                  options: options) { image, info in
                 guard !finished else { return }
 
+                let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
+                let failed = info?[PHImageErrorKey] != nil
+                let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+
+                if cancelled || failed {
+                    finished = true
+                    continuation.resume(returning: nil)
+                    return
+                }
+                // 高清模式下先到的是降级缩略图，跳过，等最终清晰版本
+                if highQuality && degraded { return }
+
                 if let image {
                     finished = true
                     self.cache.setObject(image, forKey: key)
                     continuation.resume(returning: image)
-                    return
-                }
-
-                let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
-                let failed = info?[PHImageErrorKey] != nil
-                if cancelled || failed {
-                    finished = true
-                    continuation.resume(returning: nil)
                 }
                 // iCloud 上的照片会先回调一次 nil，等下载完成再回调，这里不结束
             }

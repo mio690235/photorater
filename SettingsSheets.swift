@@ -1,35 +1,7 @@
 import SwiftUI
 import Photos
 
-// MARK: - 小胶囊按钮（三个入口共用）
-
-struct FilterChip: View {
-    let label: String
-    let value: String
-    var action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Text(label)
-                    .foregroundStyle(.white.opacity(0.7))
-                Text(value)
-                    .foregroundStyle(.yellow)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.5))
-            }
-            .font(.system(size: 11, weight: .semibold))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(.black.opacity(0.42), in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 0.5))
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-// MARK: - 相册 + 文件类型
+// MARK: - 相册
 
 struct AlbumSheetView: View {
     @EnvironmentObject private var library: PhotoLibrary
@@ -63,7 +35,27 @@ struct AlbumSheetView: View {
                 } footer: {
                     Text("切到某个相册后，评分和清理都只在这个相册里进行。")
                 }
+            }
+            .navigationTitle("相册")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
 
+// MARK: - 文件类型
+
+struct TypeSheetView: View {
+    @EnvironmentObject private var library: PhotoLibrary
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
                 Section {
                     ForEach(MediaCategory.allCases) { category in
                         Button {
@@ -98,7 +90,7 @@ struct AlbumSheetView: View {
                     Text("可以多选。取消勾选某类后，这类文件不会出现在列表里。至少保留一种。")
                 }
             }
-            .navigationTitle("相册与类型")
+            .navigationTitle("文件类型")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

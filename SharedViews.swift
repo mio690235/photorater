@@ -1,5 +1,6 @@
 import SwiftUI
 import Photos
+import PhotosUI
 import UIKit
 import AVKit
 
@@ -27,7 +28,7 @@ struct AssetImage: View {
             .task(id: asset.localIdentifier) {
                 let size = target ?? CGSize(width: geo.size.width * 2,
                                             height: geo.size.height * 2)
-                image = await ThumbnailLoader.shared.image(for: asset, size: size)
+                image = await ThumbnailLoader.shared.image(for: asset, size: size, highQuality: true)
             }
         }
     }
@@ -134,6 +135,128 @@ struct VideoPreview: View {
             player?.pause()
             player = nil
         }
+    }
+}
+
+// MARK: - LIVE Photo 播放
+
+struct LivePhotoView: UIViewRepresentable {
+    let asset: PHAsset
+
+    func makeUIView(context: Context) -> PHLivePhotoView {
+        let view = PHLivePhotoView()
+        view.contentMode = .scaleAspectFit
+        return view
+    }
+
+    func updateUIView(_ uiView: PHLivePhotoView, context: Context) {
+        let options = PHLivePhotoRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.isNetworkAccessAllowed = true
+
+        PHImageManager.default().requestLivePhoto(
+            for: asset,
+            targetSize: .zero,
+            contentMode: .aspectFit,
+            options: options
+        ) { livePhoto, _ in
+            uiView.livePhoto = livePhoto
+            uiView.startPlayback(with: .full)
+        }
+    }
+}
+
+// MARK: - 顶部入口行（两页复用，可长按拖拽排序）
+
+struct FilterChipItem: Identifiable {
+    let id: String
+    let label: String
+    let value: String
+    let action: () -> Void
+}
+
+struct ChipOrderRow: View {
+    @Binding var order: [String]
+    let itemsByID: [String: FilterChipItem]
+    let onReorder: () -> Void
+
+    @State private var dragID: String?
+    @State private var dragX: CGFloat = 0
+
+    private var items: [FilterChipItem] {
+        order.compactMap { itemsByID[$0] }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            HStack(spacing: 6) {
+                ForEach(items) { item in
+                    chipView(item, rowWidth: geo.size.width)
+                }
+            }
+        }
+        .frame(height: 30)
+    }
+
+    private func chipView(_ item: FilterChipItem, rowWidth: CGFloat) -> some View {
+        let isDragging = dragID == item.id
+        return HStack(spacing: 4) {
+            Text(item.label)
+                .foregroundStyle(.white.opacity(0.7))
+            Text(item.value)
+                .foregroundStyle(.yellow)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(.white.opacity(0.5))
+        }
+        .font(.system(size: 10, weight: .semibold))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(.black.opacity(0.42), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 0.5))
+        .offset(x: isDragging ? dragX : 0)
+        .scaleEffect(isDragging ? 1.06 : 1)
+        .zIndex(isDragging ? 1 : 0)
+        .onTapGesture { item.action() }
+        .gesture(dragGesture(for: item, rowWidth: rowWidth))
+    }
+
+    private func dragGesture(for item: FilterChipItem, rowWidth: CGFloat) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.4)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                switch value {
+                case .first(true):
+                    dragID = item.id
+                    dragX = 0
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                case .second(true, let drag):
+                    guard dragID == item.id else { return }
+                    let tx = drag.translation.width
+                    let slot = rowWidth / CGFloat(order.count)
+                    var newX = tx
+                    if let idx = order.firstIndex(of: item.id) {
+                        if newX > slot / 2, idx < order.count - 1 {
+                            order.swapAt(idx, idx + 1)
+                            newX -= slot
+                        } else if newX < -slot / 2, idx > 0 {
+                            order.swapAt(idx, idx - 1)
+                            newX += slot
+                        }
+                    }
+                    dragX = newX
+                default:
+                    break
+                }
+            }
+            .onEnded { _ in
+                dragID = nil
+                dragX = 0
+                onReorder()
+            }
     }
 }
 

@@ -11,6 +11,9 @@ struct RatingView: View {
     @State private var showAlbumSheet = false
     @State private var showIntervalSheet = false
     @State private var showSortSheet = false
+    @State private var showTypeSheet = false
+
+    @State private var chipOrder: [String] = ChipOrder.load()
 
     private var items: [PhotoItem] { library.flatItems }
 
@@ -45,6 +48,7 @@ struct RatingView: View {
         .sheet(isPresented: $showAlbumSheet) { AlbumSheetView() }
         .sheet(isPresented: $showIntervalSheet) { IntervalSheetView() }
         .sheet(isPresented: $showSortSheet) { SortSheetView() }
+        .sheet(isPresented: $showTypeSheet) { TypeSheetView() }
         .onAppear {
             if currentID == nil { currentID = items.first?.id }
         }
@@ -60,6 +64,9 @@ struct RatingView: View {
     private func media(for item: PhotoItem) -> some View {
         if item.kind.isVideo {
             VideoPreview(asset: item.asset)
+                .id(item.id)
+        } else if case .live = item.kind {
+            LivePhotoView(asset: item.asset)
                 .id(item.id)
         } else {
             AssetImage(asset: item.asset)
@@ -89,22 +96,40 @@ struct RatingView: View {
                 MediaBadge(kind: item.kind)
             }
 
-            HStack(spacing: 6) {
-                FilterChip(label: "相册", value: library.selectedAlbumTitle) {
-                    showAlbumSheet = true
-                }
-                FilterChip(label: "间隔",
-                           value: library.clusterSeconds > 0
-                               ? "\(Int(library.clusterSeconds)) 秒" : "不分组") {
-                    showIntervalSheet = true
-                }
-                FilterChip(label: "排序", value: library.sortMode.title) {
-                    showSortSheet = true
-                }
-            }
+            chipRow
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
+    }
+
+    // MARK: 顶部入口（可长按拖拽排序，两页共用）
+
+    private var chipItemsByID: [String: FilterChipItem] {
+        let intervalText = library.clusterSeconds > 0
+            ? "\(Int(library.clusterSeconds)) 秒" : "不分组"
+        let typeText = library.enabledCategories.count == MediaCategory.allCases.count
+            ? "全部" : "\(library.enabledCategories.count) 类"
+
+        return [
+            "album": FilterChipItem(id: "album", label: "相册", value: library.selectedAlbumTitle) {
+                showAlbumSheet = true
+            },
+            "interval": FilterChipItem(id: "interval", label: "间隔", value: intervalText) {
+                showIntervalSheet = true
+            },
+            "sort": FilterChipItem(id: "sort", label: "排序", value: library.sortMode.title) {
+                showSortSheet = true
+            },
+            "type": FilterChipItem(id: "type", label: "类型", value: typeText) {
+                showTypeSheet = true
+            }
+        ]
+    }
+
+    private var chipRow: some View {
+        ChipOrderRow(order: $chipOrder, itemsByID: chipItemsByID) {
+            ChipOrder.save(chipOrder)
+        }
     }
 
     // MARK: 底栏
