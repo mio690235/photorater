@@ -23,7 +23,7 @@ workflows:
           set +e
           xcodebuild \
             -project PhotoRater.xcodeproj \
-            -target PhotoRater \
+            -scheme PhotoRater \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath dd \
