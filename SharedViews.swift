@@ -235,6 +235,7 @@ struct ChipOrderRow: View {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 case .second(true, let drag):
                     guard dragID == item.id else { return }
+                    guard let drag else { return }
                     let tx = drag.translation.width
                     let slot = rowWidth / CGFloat(order.count)
                     var newX = tx

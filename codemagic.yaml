@@ -20,15 +20,23 @@ workflows:
         script: |
           set -e
           rm -rf dd
+          set +e
           xcodebuild \
             -project PhotoRater.xcodeproj \
-            -scheme PhotoRater \
+            -target PhotoRater \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath dd \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGN_IDENTITY="" 2>&1 | tee build.log
+          XC=${PIPESTATUS[0]}
+          set -e
+          if [ "$XC" -ne 0 ]; then
+            echo "=== 编译失败（退出码 $XC），错误行如下 ==="
+            grep -n "error:" build.log || tail -80 build.log
+            exit "$XC"
+          fi
           echo "=== 编译产物目录 ==="
           find dd/Build/Products -name "*.app" -type d -exec ls -la {} \;
 
@@ -52,3 +60,4 @@ workflows:
 
     artifacts:
       - PhotoRater.ipa
+      - build.log
