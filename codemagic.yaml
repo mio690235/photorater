@@ -1,0 +1,38 @@
+workflows:
+  ios-unsigned:
+    name: iOS 未签名编译（Codemagic）
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: 安装 XcodeGen
+        script: |
+          which xcodegen || brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        script: |
+          xcodegen generate
+
+      - name: 未签名编译
+        script: |
+          xcodebuild \
+            -project PhotoRater.xcodeproj \
+            -target PhotoRater \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CONFIGURATION_BUILD_DIR="$PWD/out"
+          ls -la out
+
+      - name: 打包成 ipa
+        script: |
+          mkdir -p Payload
+          cp -R out/PhotoRater.app Payload/
+          zip -qry PhotoRater.ipa Payload
+          ls -lh PhotoRater.ipa
+
+    artifacts:
+      - PhotoRater.ipa
