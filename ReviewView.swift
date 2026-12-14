@@ -64,7 +64,7 @@ struct ReviewView: View {
             .navigationTitle("按星级清理")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button(allSelected ? "取消全选" : "全选") { toggleAll() }
                         .disabled(candidates.isEmpty)
                 }
@@ -88,8 +88,8 @@ struct ReviewView: View {
             } message: {
                 Text(library.errorMessage ?? "")
             }
-            .onChange(of: filter) { _, _ in selection.removeAll() }
-            .onChange(of: library.dataVersion) { _, _ in
+            .onChange(of: filter) { _ in selection.removeAll() }
+            .onChange(of: library.dataVersion) { _ in
                 selection = selection.filter { id in
                     library.indexByID[id] != nil && store.rating(for: id) == filter
                 }
@@ -160,8 +160,8 @@ struct ReviewView: View {
                 cellFrames = frames
             }
         }
-        .onChange(of: filter) { _, _ in cellFrames.removeAll() }
-        .onChange(of: library.dataVersion) { _, _ in cellFrames.removeAll() }
+        .onChange(of: filter) { _ in cellFrames.removeAll() }
+        .onChange(of: library.dataVersion) { _ in cellFrames.removeAll() }
     }
 
     // MARK: 拖选

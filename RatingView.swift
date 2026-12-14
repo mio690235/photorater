@@ -48,7 +48,7 @@ struct RatingView: View {
         .onAppear {
             if currentID == nil { currentID = items.first?.id }
         }
-        .onChange(of: library.dataVersion) { _, _ in
+        .onChange(of: library.dataVersion) { _ in
             if let id = currentID, library.indexByID[id] != nil { return }
             currentID = items.first?.id
         }

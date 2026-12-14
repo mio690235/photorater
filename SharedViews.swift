@@ -206,7 +206,7 @@ struct PermissionView: View {
             }
         }
         .padding(32)
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase) { phase in
             if phase == .active { Task { await library.bootstrap() } }
         }
     }

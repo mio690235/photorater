@@ -258,7 +258,7 @@ final class PhotoLibrary: ObservableObject {
             .smartAlbumUserLibrary, .smartAlbumFavorites, .smartAlbumScreenshots
         ]
         for t in smartTypes {
-            let r = PHAssetCollection.fetchAssetCollections(with: .smart,
+            let r = PHAssetCollection.fetchAssetCollections(with: .smartAlbum,
                                                             subtype: t, options: nil)
             if let c = r.firstObject { append(c) }
         }
@@ -303,7 +303,7 @@ final class PhotoLibrary: ObservableObject {
         result.enumerateObjects { asset, idx, stop in
             if idx >= cap { stop.pointee = true; return }
             let item = PhotoItem(asset: asset, kind: MediaKind.detect(asset))
-            guard enabledCategories.contains(item.kind.category) else { return }
+            guard self.enabledCategories.contains(item.kind.category) else { return }
             items.append(item)
         }
 
