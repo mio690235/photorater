@@ -304,7 +304,7 @@ final class PhotoLibrary: ObservableObject {
             self.applySort()
             self.loading = false
             self.dataVersion += 1
-            ThumbnailLoader.shared.prewarm(self.flatItems,
+            ThumbnailLoader.shared.prewarm(self.flatItems.map { $0.asset },
                                            size: CGSize(width: 150, height: 150))
         }
     }
