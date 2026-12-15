@@ -85,12 +85,12 @@ struct RatingView: View {
 
             Spacer()
 
-            TopIconButton(systemImage: "line.3.horizontal.decrease.circle") { showType = true }
-            TopIconButton(systemImage: "list.bullet") { showSort = true }
-            TopIconButton(systemImage: smallDensity ? "square.grid.3x3" : "square.grid.2x2") {
+            TopIconButton(icon: .filter) { showType = true }
+            TopIconButton(icon: .list) { showSort = true }
+            TopIconButton(icon: .grid) {
                 smallDensity.toggle()
             }
-            TopIconButton(systemImage: multiMode ? "checkmark.circle.fill" : "checkmark.circle") {
+            TopIconButton(icon: .check) {
                 multiMode.toggle()
             }
         }
@@ -129,7 +129,7 @@ struct RatingView: View {
         let stars = store.rating(for: item.id)
 
         return ZStack {
-            ThumbImage(asset: item.asset, side: 200)
+            ThumbImage(asset: item.asset)
 
             if selected {
                 Rectangle().fill(.blue.opacity(0.3))
@@ -217,7 +217,7 @@ struct RatingView: View {
                 Text("这个相册或类型下没有可显示的内容")
                 Button("调整筛选") { showAlbum = true }
                     .buttonStyle(.bordered)
-                Button("重新读取") { library.reload() }
+                Button("重新读取") { library.reload(forceReload: true) }
                     .buttonStyle(.bordered)
             }
         }

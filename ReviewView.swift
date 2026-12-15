@@ -85,9 +85,9 @@ struct ReviewView: View {
 
             Spacer()
 
-            TopIconButton(systemImage: "line.3.horizontal.decrease.circle") { showType = true }
-            TopIconButton(systemImage: "list.bullet") { showSort = true }
-            TopIconButton(systemImage: smallDensity ? "square.grid.3x3" : "square.grid.2x2") {
+            TopIconButton(icon: .filter) { showType = true }
+            TopIconButton(icon: .list) { showSort = true }
+            TopIconButton(icon: .grid) {
                 smallDensity.toggle()
             }
         }
@@ -194,7 +194,7 @@ struct ReviewView: View {
         let selected = selection.contains(item.id)
         let stars = store.rating(for: item.id)
 
-        return ThumbImage(asset: item.asset, side: 200)
+        return ThumbImage(asset: item.asset)
             .overlay(alignment: .topLeading) {
                 StarBadge(stars: stars).padding(5)
             }
@@ -263,7 +263,7 @@ struct ReviewView: View {
         let removed = await library.delete(ids: ids)
         store.remove(removed)
         selection.removeAll()
-        library.reload()
+        library.reload(forceReload: true)
         working = false
     }
 }

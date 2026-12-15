@@ -11,6 +11,7 @@ import ImageIO
 struct AssetImage: View {
     let asset: PHAsset
     var target: CGSize? = nil
+    var fit: Bool = false
 
     @State private var image: UIImage?
 
@@ -28,9 +29,13 @@ struct AssetImage: View {
                 }
             }
             .task(id: asset.localIdentifier) {
-                let size = target ?? CGSize(width: geo.size.width * 2,
-                                            height: geo.size.height * 2)
-                image = await ThumbnailLoader.shared.image(for: asset, size: size, highQuality: true)
+                let screen = UIScreen.main.bounds.size
+                let size = target ?? CGSize(width: screen.width * 2,
+                                            height: screen.height * 2)
+                image = await ThumbnailLoader.shared.image(for: asset,
+                                                           size: size,
+                                                           highQuality: true,
+                                                           fit: fit)
             }
         }
     }
@@ -38,31 +43,31 @@ struct AssetImage: View {
 
 struct ThumbImage: View {
     let asset: PHAsset
-    var side: CGFloat = 300
+    /// 传 0 表示填满父级宽度并自动正方形；传正数则固定边长（用于缩略条）
+    var side: CGFloat = 0
 
     @State private var image: UIImage?
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color.gray.opacity(0.18)
-                if let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                }
-            }
-            .task(id: asset.localIdentifier) {
-                let target = CGSize(width: max(geo.size.width, side) * 3,
-                                     height: max(geo.size.height, side) * 3)
-                image = await ThumbnailLoader.shared.image(for: asset,
-                                                           size: target,
-                                                           highQuality: true)
+        ZStack {
+            Color.gray.opacity(0.18)
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .clipped()
             }
         }
-        .frame(width: side, height: side)
+        .task(id: asset.localIdentifier) {
+            let base = side > 0 ? side : 200
+            let target = CGSize(width: base * 3, height: base * 3)
+            image = await ThumbnailLoader.shared.image(for: asset,
+                                                       size: target,
+                                                       highQuality: true)
+        }
+        .frame(width: side == 0 ? nil : side,
+               height: side == 0 ? nil : side)
+        .aspectRatio(1, contentMode: .fit)
     }
 }
 
@@ -231,51 +236,197 @@ struct AssetEXIF {
     }
 }
 
-// MARK: - 可缩放大图（捏合缩放、双击复位）
+// MARK: - 可缩放大图（按捏合点缩放、拖动、双击复位）
 
-struct ZoomableImage: View {
+struct ZoomableImage: UIViewRepresentable {
     let asset: PHAsset
 
-    @State private var scale: CGFloat = 1
-    @State private var offset: CGSize = .zero
-
-    var body: some View {
-        AssetImage(asset: asset)
-            .scaleEffect(scale)
-            .offset(offset)
-            .gesture(MagnificationGesture()
-                .onChanged { value in
-                    scale = min(3, max(1, value))
-                })
-            .simultaneousGesture(
-                DragGesture()
-                    .onChanged { value in
-                        guard scale > 1 else { return }
-                        offset = value.translation
-                    }
-            )
-            .onTapGesture(count: 2) { reset() }
+    func makeUIView(context: Context) -> ZoomableScrollView {
+        ZoomableScrollView()
     }
 
-    private func reset() {
-        withAnimation(.easeOut(duration: 0.2)) {
-            scale = 1
-            offset = .zero
+    func updateUIView(_ uiView: ZoomableScrollView, context: Context) {
+        uiView.load(asset: asset)
+    }
+}
+
+final class ZoomableScrollView: UIScrollView, UIScrollViewDelegate {
+    let imageView = UIImageView()
+    private var currentAsset: String?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+        minimumZoomScale = 1
+        maximumZoomScale = 4
+        showsVerticalScrollIndicator = false
+        showsHorizontalScrollIndicator = false
+        clipsToBounds = true
+        backgroundColor = .black
+
+        imageView.contentMode = .scaleAspectFit
+        addSubview(imageView)
+
+        let doubleTap = UITapGestureRecognizer(
+            target: self, action: #selector(handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        addGestureRecognizer(doubleTap)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) 未实现") }
+
+    func load(asset: PHAsset) {
+        guard currentAsset != asset.localIdentifier else { return }
+        currentAsset = asset.localIdentifier
+        imageView.image = nil
+        zoomScale = 1
+        updatePanEnabled()
+
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .exact
+        options.isNetworkAccessAllowed = true
+
+        let screen = UIScreen.main.bounds.size
+        let target = CGSize(width: screen.width * 2, height: screen.height * 2)
+
+        PHImageManager.default().requestImage(
+            for: asset, targetSize: target, contentMode: .aspectFit,
+            options: options) { [weak self] img, _ in
+                guard let self, let img,
+                      self.currentAsset == asset.localIdentifier else { return }
+                self.imageView.image = img
+                self.layoutImage()
+            }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutImage()
+    }
+
+    private func layoutImage() {
+        guard let img = imageView.image else { return }
+        let bounds = self.bounds
+        let iw = img.size.width, ih = img.size.height
+        guard iw > 0, ih > 0 else { return }
+        let fit = min(bounds.width / iw, bounds.height / ih)
+        let w = iw * fit, h = ih * fit
+        imageView.frame = CGRect(x: (bounds.width - w) / 2,
+                                 y: (bounds.height - h) / 2,
+                                 width: w, height: h)
+        contentSize = CGSize(width: w, height: h)
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        updatePanEnabled()
+        let bounds = scrollView.bounds
+        let frame = imageView.frame
+        let x = max(0, (bounds.width - frame.width) / 2)
+        let y = max(0, (bounds.height - frame.height) / 2)
+        imageView.frame = CGRect(x: x, y: y, width: frame.width, height: frame.height)
+    }
+
+    private func updatePanEnabled() {
+        // 未放大时关掉内部拖动，把手势让给左右翻页
+        panGestureRecognizer.isEnabled = zoomScale > 1
+    }
+
+    @objc private func handleDoubleTap(_ g: UITapGestureRecognizer) {
+        if zoomScale > 1 {
+            setZoomScale(1, animated: true)
+        } else {
+            let point = g.location(in: self)
+            let scale: CGFloat = 2.5
+            let zoomRect = CGRect(
+                x: point.x - bounds.width / (2 * scale),
+                y: point.y - bounds.height / (2 * scale),
+                width: bounds.width / scale,
+                height: bounds.height / scale)
+            zoom(to: zoomRect, animated: true)
         }
     }
 }
 
-// MARK: - 顶部图标按钮
+// MARK: - 顶部图标（按参考图手绘）
+
+enum ToolbarIcon {
+    case filter, list, grid, check
+}
+
+struct ToolbarIconView: View {
+    let kind: ToolbarIcon
+    private let s: CGFloat = 20
+
+    var body: some View {
+        ZStack {
+            switch kind {
+            case .filter: filter
+            case .list: list
+            case .grid: grid
+            case .check: check
+            }
+        }
+        .frame(width: s, height: s)
+        .foregroundStyle(.white)
+    }
+
+    // 圆内三条递减横线
+    private var filter: some View {
+        ZStack {
+            Circle().stroke(lineWidth: 1.6)
+            VStack(spacing: 3.5) {
+                Capsule().frame(width: s * 0.56, height: 1.8)
+                Capsule().frame(width: s * 0.42, height: 1.8)
+                Capsule().frame(width: s * 0.30, height: 1.8)
+            }
+        }
+    }
+
+    // 左列三点 + 右列三条横线
+    private var list: some View {
+        HStack(spacing: 5) {
+            VStack(spacing: 5.5) {
+                Circle().frame(width: 2.6, height: 2.6)
+                Circle().frame(width: 2.6, height: 2.6)
+                Circle().frame(width: 2.6, height: 2.6)
+            }
+            VStack(spacing: 5.5) {
+                Capsule().frame(width: s * 0.5, height: 1.8)
+                Capsule().frame(width: s * 0.5, height: 1.8)
+                Capsule().frame(width: s * 0.5, height: 1.8)
+            }
+        }
+    }
+
+    // 2×2 方格
+    private var grid: some View {
+        let cell = RoundedRectangle(cornerRadius: 2.5).stroke(lineWidth: 1.6)
+        return VStack(spacing: 3.5) {
+            HStack(spacing: 3.5) { cell; cell }
+            HStack(spacing: 3.5) { cell; cell }
+        }
+    }
+
+    // 圆圈内对勾
+    private var check: some View {
+        ZStack {
+            Circle().stroke(lineWidth: 1.6)
+            Image(systemName: "checkmark")
+                .font(.system(size: s * 0.52, weight: .semibold))
+        }
+    }
+}
 
 struct TopIconButton: View {
-    let systemImage: String
+    let icon: ToolbarIcon
     let action: () -> Void
 
     var body: some View {
         Button { action() } label: {
-            Image(systemName: systemImage)
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(.white)
+            ToolbarIconView(kind: icon)
                 .frame(width: 38, height: 38)
         }
     }

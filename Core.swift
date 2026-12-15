@@ -58,6 +58,8 @@ enum MediaKind: Equatable {
         }
     }
 
+    private static let rawFlag = NSCache<NSString, NSNumber>()
+
     static func detect(_ asset: PHAsset) -> MediaKind {
         if asset.mediaType == .video { return .video(asset.duration) }
 
@@ -65,11 +67,15 @@ enum MediaKind: Equatable {
         if sub.contains(.photoLive) { return .live }
         if sub.contains(.photoPanorama) { return .panorama }
 
-        if let resource = PHAssetResource.assetResources(for: asset).first,
-           resource.uniformTypeIdentifier.lowercased().contains("raw") {
-            return .raw
+        let key = asset.localIdentifier as NSString
+        if let cached = rawFlag.object(forKey: key) {
+            return cached.boolValue ? .raw : .photo
         }
-        return .photo
+
+        let isRaw = PHAssetResource.assetResources(for: asset).first?
+            .uniformTypeIdentifier.lowercased().contains("raw") ?? false
+        rawFlag.setObject(NSNumber(value: isRaw), forKey: key)
+        return isRaw ? .raw : .photo
     }
 }
 
@@ -211,6 +217,9 @@ final class PhotoLibrary: ObservableObject {
     /// 时间倒序的原始序列，过滤与排序都基于它
     private var timeOrdered: [PhotoItem] = []
 
+    /// 按相册缓存已分类结果，切回时不再重新枚举/查表
+    private var classifiedCache: [String: [PhotoItem]] = [:]
+
     private var hasAccess: Bool {
         authStatus == .authorized || authStatus == .limited
     }
@@ -284,9 +293,22 @@ final class PhotoLibrary: ObservableObject {
 
     // MARK: 读取
 
-    func reload() {
+    func reload(forceReload: Bool = false) {
         guard hasAccess else { return }
         loading = true
+
+        let cacheKey = selectedCollection?.localIdentifier ?? "all"
+
+        if !forceReload, let cached = classifiedCache[cacheKey] {
+            self.timeOrdered = cached
+            Task { @MainActor in
+                await self.applySort()
+                self.loading = false
+                self.dataVersion += 1
+                self.prewarmVisible()
+            }
+            return
+        }
 
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
@@ -300,13 +322,18 @@ final class PhotoLibrary: ObservableObject {
 
         Task { @MainActor in
             let items = await Self.classify(result: result)
+            self.classifiedCache[cacheKey] = items
             self.timeOrdered = items
-            self.applySort()
+            await self.applySort()
             self.loading = false
             self.dataVersion += 1
-            ThumbnailLoader.shared.prewarm(self.flatItems.map { $0.asset },
-                                           size: CGSize(width: 150, height: 150))
+            self.prewarmVisible()
         }
+    }
+
+    private func prewarmVisible() {
+        ThumbnailLoader.shared.prewarm(flatItems.prefix(120).map { $0.asset },
+                                       size: CGSize(width: 150, height: 150))
     }
 
     /// 分类放到后台线程，避免卡主线程
@@ -326,51 +353,59 @@ final class PhotoLibrary: ObservableObject {
     func setSort(_ mode: SortMode) {
         sortMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: "sortMode")
-        applySort()
+        Task { await applySort() }
         dataVersion = dataVersion + 1
     }
 
     func reshuffle() {
         guard sortMode == .random else { return }
-        applySort()
+        Task { await applySort() }
         dataVersion = dataVersion + 1
     }
 
-    /// 按当前勾选的类型在内存里过滤，不重新读取相册
-    private var filteredItems: [PhotoItem] {
-        timeOrdered.filter { enabledCategories.contains($0.kind.category) }
+    private func applySort() async {
+        let base = timeOrdered.filter { enabledCategories.contains($0.kind.category) }
+        let mode = sortMode
+        let ratings = ratingSource
+
+        let output = await Task.detached { () -> ([PhotoItem], [String: Int]) in
+            let sorted = Self.sorted(base: base, mode: mode, ratings: ratings)
+            var map: [String: Int] = [:]
+            map.reserveCapacity(sorted.count)
+            for (i, item) in sorted.enumerated() { map[item.id] = i }
+            return (sorted, map)
+        }.value
+
+        flatItems = output.0
+        indexByID = output.1
     }
 
-    private func applySort() {
-        let base = filteredItems
-        switch sortMode {
+    private static func sorted(base: [PhotoItem], mode: SortMode,
+                               ratings: [String: Int]) -> [PhotoItem] {
+        switch mode {
         case .newest:
-            flatItems = base
+            return base
         case .oldest:
-            flatItems = Array(base.reversed())
+            return Array(base.reversed())
         case .name:
-            flatItems = base.sorted { Self.filename($0) < Self.filename($1) }
+            return base.sorted { filename($0) < filename($1) }
         case .ratingHigh:
-            flatItems = base.sorted {
-                let r0 = ratingSource[$0.id] ?? 0
-                let r1 = ratingSource[$1.id] ?? 0
+            return base.sorted {
+                let r0 = ratings[$0.id] ?? 0
+                let r1 = ratings[$1.id] ?? 0
                 if r0 != r1 { return r0 > r1 }
                 return $0.creationDate > $1.creationDate
             }
         case .ratingLow:
-            flatItems = base.sorted {
-                let r0 = ratingSource[$0.id] ?? 0
-                let r1 = ratingSource[$1.id] ?? 0
+            return base.sorted {
+                let r0 = ratings[$0.id] ?? 0
+                let r1 = ratings[$1.id] ?? 0
                 if r0 != r1 { return r0 < r1 }
                 return $0.creationDate > $1.creationDate
             }
         case .random:
-            flatItems = base.shuffled()
+            return base.shuffled()
         }
-        var map: [String: Int] = [:]
-        map.reserveCapacity(flatItems.count)
-        for (i, item) in flatItems.enumerated() { map[item.id] = i }
-        indexByID = map
     }
 
     private static func filename(_ item: PhotoItem) -> String {
@@ -392,14 +427,14 @@ final class PhotoLibrary: ObservableObject {
             enabledCategories.insert(category)
         }
         persistCategories()
-        applySort()
+        Task { await applySort() }
         dataVersion += 1
     }
 
     func setCategories(_ categories: Set<MediaCategory>) {
         enabledCategories = categories
         persistCategories()
-        applySort()
+        Task { await applySort() }
         dataVersion += 1
     }
 
@@ -458,15 +493,15 @@ final class ThumbnailLoader {
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
         options.resizeMode = .exact
-        manager.startCachingImages(for: Array(assets.prefix(60)),
+        manager.startCachingImages(for: Array(assets.prefix(120)),
                                   targetSize: size,
                                   contentMode: .aspectFill,
                                   options: options)
     }
 
-    func image(for asset: PHAsset, size: CGSize, highQuality: Bool = false) async -> UIImage? {
+    func image(for asset: PHAsset, size: CGSize, highQuality: Bool = false, fit: Bool = false) async -> UIImage? {
         let q = highQuality ? "hq" : "fq"
-        let key = "\(asset.localIdentifier)#\(q)#\(Int(size.width))x\(Int(size.height))" as NSString
+        let key = "\(asset.localIdentifier)#\(q)#\(Int(size.width))x\(Int(size.height))#\(fit ? "fit" : "fill")" as NSString
         if let hit = cache.object(forKey: key) { return hit }
 
         return await withCheckedContinuation { (continuation: CheckedContinuation<UIImage?, Never>) in
@@ -484,7 +519,7 @@ final class ThumbnailLoader {
 
             manager.requestImage(for: asset,
                                  targetSize: size,
-                                 contentMode: .aspectFill,
+                                 contentMode: fit ? .aspectFit : .aspectFill,
                                  options: options) { image, info in
                 guard !finished else { return }
 
