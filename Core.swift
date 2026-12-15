@@ -369,7 +369,7 @@ final class PhotoLibrary: ObservableObject {
         let ratings = ratingSource
 
         let output = await Task.detached { () -> ([PhotoItem], [String: Int]) in
-            let sorted = Self.sorted(base: base, mode: mode, ratings: ratings)
+            let sorted = sortItems(base: base, mode: mode, ratings: ratings)
             var map: [String: Int] = [:]
             map.reserveCapacity(sorted.count)
             for (i, item) in sorted.enumerated() { map[item.id] = i }
@@ -378,39 +378,6 @@ final class PhotoLibrary: ObservableObject {
 
         flatItems = output.0
         indexByID = output.1
-    }
-
-    private static func sorted(base: [PhotoItem], mode: SortMode,
-                               ratings: [String: Int]) -> [PhotoItem] {
-        switch mode {
-        case .newest:
-            return base
-        case .oldest:
-            return Array(base.reversed())
-        case .name:
-            return base.sorted { filename($0) < filename($1) }
-        case .ratingHigh:
-            return base.sorted {
-                let r0 = ratings[$0.id] ?? 0
-                let r1 = ratings[$1.id] ?? 0
-                if r0 != r1 { return r0 > r1 }
-                return $0.creationDate > $1.creationDate
-            }
-        case .ratingLow:
-            return base.sorted {
-                let r0 = ratings[$0.id] ?? 0
-                let r1 = ratings[$1.id] ?? 0
-                if r0 != r1 { return r0 < r1 }
-                return $0.creationDate > $1.creationDate
-            }
-        case .random:
-            return base.shuffled()
-        }
-    }
-
-    private static func filename(_ item: PhotoItem) -> String {
-        let resources = PHAssetResource.assetResources(for: item.asset)
-        return resources.first?.originalFilename ?? item.asset.localIdentifier
     }
 
     // MARK: 文件类型筛选
@@ -473,6 +440,41 @@ final class PhotoLibrary: ObservableObject {
         var out = Set<String>()
         fetch.enumerateObjects { asset, _, _ in out.insert(asset.localIdentifier) }
         return out
+    }
+}
+
+// MARK: - 后台排序（游离函数，不受主线程隔离限制）
+
+private func photoFilename(_ item: PhotoItem) -> String {
+    let resources = PHAssetResource.assetResources(for: item.asset)
+    return resources.first?.originalFilename ?? item.asset.localIdentifier
+}
+
+private func sortItems(base: [PhotoItem], mode: SortMode,
+                       ratings: [String: Int]) -> [PhotoItem] {
+    switch mode {
+    case .newest:
+        return base
+    case .oldest:
+        return Array(base.reversed())
+    case .name:
+        return base.sorted { photoFilename($0) < photoFilename($1) }
+    case .ratingHigh:
+        return base.sorted {
+            let r0 = ratings[$0.id] ?? 0
+            let r1 = ratings[$1.id] ?? 0
+            if r0 != r1 { return r0 > r1 }
+            return $0.creationDate > $1.creationDate
+        }
+    case .ratingLow:
+        return base.sorted {
+            let r0 = ratings[$0.id] ?? 0
+            let r1 = ratings[$1.id] ?? 0
+            if r0 != r1 { return r0 < r1 }
+            return $0.creationDate > $1.creationDate
+        }
+    case .random:
+        return base.shuffled()
     }
 }
 
