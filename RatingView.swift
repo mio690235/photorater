@@ -47,8 +47,15 @@ struct RatingView: View {
             .sheet(isPresented: $showAlbum) { AlbumSheetView() }
             .sheet(isPresented: $showType) { TypeSheetView() }
             .sheet(isPresented: $showSort) { SortSheetView() }
-            .navigationDestination(item: $detailID) { id in
-                PhotoDetailView(initialID: id)
+            .fullScreenCover(
+                isPresented: Binding(
+                    get: { detailID != nil },
+                    set: { if !$0 { detailID = nil } }
+                )
+            ) {
+                if let detailID {
+                    PhotoDetailView(initialID: detailID)
+                }
             }
             .onChange(of: multiMode) { on in
                 if !on { selection.removeAll() }
