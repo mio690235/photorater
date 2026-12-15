@@ -87,7 +87,7 @@ struct PhotoItem: Identifiable, Hashable {
 }
 
 enum SortMode: String, CaseIterable, Identifiable {
-    case newest, oldest, name, rating, random
+    case newest, oldest, name, ratingHigh, ratingLow, random
 
     var id: String { rawValue }
 
@@ -96,7 +96,8 @@ enum SortMode: String, CaseIterable, Identifiable {
         case .newest: return "最新在前"
         case .oldest: return "最早在前"
         case .name: return "文件名"
-        case .rating: return "星级"
+        case .ratingHigh: return "星级高→低"
+        case .ratingLow: return "星级低→高"
         case .random: return "随机"
         }
     }
@@ -106,7 +107,8 @@ enum SortMode: String, CaseIterable, Identifiable {
         case .newest: return "拍摄日期（最新在前）"
         case .oldest: return "拍摄日期（最早在前）"
         case .name: return "按文件名"
-        case .rating: return "按星级（高分在前）"
+        case .ratingHigh: return "按星级（高到低）"
+        case .ratingLow: return "按星级（低到高）"
         case .random: return "随机打散"
         }
     }
@@ -302,6 +304,8 @@ final class PhotoLibrary: ObservableObject {
             self.applySort()
             self.loading = false
             self.dataVersion += 1
+            ThumbnailLoader.shared.prewarm(self.flatItems,
+                                           size: CGSize(width: 150, height: 150))
         }
     }
 
@@ -346,11 +350,18 @@ final class PhotoLibrary: ObservableObject {
             flatItems = Array(base.reversed())
         case .name:
             flatItems = base.sorted { Self.filename($0) < Self.filename($1) }
-        case .rating:
+        case .ratingHigh:
             flatItems = base.sorted {
                 let r0 = ratingSource[$0.id] ?? 0
                 let r1 = ratingSource[$1.id] ?? 0
                 if r0 != r1 { return r0 > r1 }
+                return $0.creationDate > $1.creationDate
+            }
+        case .ratingLow:
+            flatItems = base.sorted {
+                let r0 = ratingSource[$0.id] ?? 0
+                let r1 = ratingSource[$1.id] ?? 0
+                if r0 != r1 { return r0 < r1 }
                 return $0.creationDate > $1.creationDate
             }
         case .random:
@@ -440,6 +451,17 @@ final class ThumbnailLoader {
 
     private init() {
         cache.countLimit = 400
+    }
+
+    /// 提前为首屏一批照片准备缩略图，滚动时更快出图
+    func prewarm(_ assets: [PHAsset], size: CGSize) {
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .opportunistic
+        options.resizeMode = .exact
+        manager.startCachingImages(for: Array(assets.prefix(60)),
+                                  targetSize: size,
+                                  contentMode: .aspectFill,
+                                  options: options)
     }
 
     func image(for asset: PHAsset, size: CGSize, highQuality: Bool = false) async -> UIImage? {

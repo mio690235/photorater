@@ -15,6 +15,7 @@ struct ReviewView: View {
     @State private var showAlbum = false
     @State private var showType = false
     @State private var showSort = false
+    @State private var collapsed: Set<Int> = []
 
     private var items: [PhotoItem] { library.flatItems }
 
@@ -121,6 +122,7 @@ struct ReviewView: View {
         let list = items(for: group)
         let ids = list.map { $0.id }
         let allOn = !list.isEmpty && selection.isSuperset(of: ids)
+        let isCollapsed = collapsed.contains(group)
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
@@ -146,25 +148,40 @@ struct ReviewView: View {
                 Text("\(list.count)")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.5))
+
+                Button {
+                    if isCollapsed {
+                        collapsed.remove(group)
+                    } else {
+                        collapsed.insert(group)
+                    }
+                } label: {
+                    Image(systemName: isCollapsed ? "chevron.down" : "chevron.up")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
 
-            if list.isEmpty {
-                Text("暂无照片")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 16)
-            } else {
-                LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: 3),
-                                    count: smallDensity ? 4 : 3),
-                    spacing: 3
-                ) {
-                    ForEach(list) { item in
-                        cell(item)
+            if !isCollapsed {
+                if list.isEmpty {
+                    Text("暂无照片")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                } else {
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 3),
+                                        count: smallDensity ? 4 : 3),
+                        spacing: 3
+                    ) {
+                        ForEach(list) { item in
+                            cell(item)
+                        }
                     }
+                    .padding(.horizontal, 3)
                 }
-                .padding(.horizontal, 3)
             }
         }
     }

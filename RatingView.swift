@@ -41,22 +41,22 @@ struct RatingView: View {
                         multiBar
                     }
                 }
+
+                if let detailID,
+                   let idx = library.indexByID[detailID],
+                   items.indices.contains(idx) {
+                    PhotoDetailView(initialID: detailID, onClose: {
+                        self.detailID = nil
+                    })
+                    .transition(.opacity)
+                    .zIndex(1)
+                }
             }
             .navigationTitle("拣片")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showAlbum) { AlbumSheetView() }
             .sheet(isPresented: $showType) { TypeSheetView() }
             .sheet(isPresented: $showSort) { SortSheetView() }
-            .fullScreenCover(
-                isPresented: Binding(
-                    get: { detailID != nil },
-                    set: { if !$0 { detailID = nil } }
-                )
-            ) {
-                if let detailID {
-                    PhotoDetailView(initialID: detailID)
-                }
-            }
             .onChange(of: multiMode) { on in
                 if !on { selection.removeAll() }
             }
@@ -128,43 +128,45 @@ struct RatingView: View {
         let selected = selection.contains(item.id)
         let stars = store.rating(for: item.id)
 
-        return ThumbImage(asset: item.asset, side: 200)
-            .overlay(alignment: .topLeading) {
-                StarBadge(stars: stars).padding(5)
+        return ZStack {
+            ThumbImage(asset: item.asset, side: 200)
+
+            if selected {
+                Rectangle().fill(.blue.opacity(0.3))
             }
-            .overlay(alignment: .bottomTrailing) {
-                MediaBadge(kind: item.kind).padding(5)
+        }
+        .overlay(alignment: .topLeading) {
+            StarBadge(stars: stars).padding(5)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            MediaBadge(kind: item.kind).padding(5)
+        }
+        .overlay(alignment: .topTrailing) {
+            if multiMode {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 22))
+                    .foregroundStyle(.white)
+                    .background(Circle().fill(.black.opacity(0.35)).padding(2))
+                    .padding(6)
             }
-            .overlay {
-                if selected {
-                    Rectangle().fill(.blue.opacity(0.3))
-                }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if multiMode {
+                toggle(item.id)
+            } else {
+                detailID = item.id
             }
-            .overlay(alignment: .topTrailing) {
-                if multiMode {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 20))
-                        .foregroundStyle(.white)
-                        .padding(5)
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if multiMode {
-                    toggle(item.id)
-                } else {
-                    detailID = item.id
-                }
-            }
-            .onLongPressGesture {
-                guard !multiMode else { return }
-                store.set(1, for: item.id)
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            }
-            .onTapGesture(count: 2) {
-                guard !multiMode else { return }
-                store.set(5, for: item.id)
-            }
+        }
+        .onLongPressGesture {
+            guard !multiMode else { return }
+            store.set(1, for: item.id)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        .onTapGesture(count: 2) {
+            guard !multiMode else { return }
+            store.set(5, for: item.id)
+        }
     }
 
     // MARK: 批量操作栏
@@ -247,14 +249,17 @@ struct RatingView: View {
 struct PhotoDetailView: View {
     @EnvironmentObject private var library: PhotoLibrary
     @EnvironmentObject private var store: RatingStore
-    @Environment(\.dismiss) private var dismiss
+
+    private let onClose: () -> Void
 
     @State private var currentID: String?
     @State private var infoTab = 0
     @State private var infoExpanded = false
+    @State private var exif: AssetEXIF?
 
-    init(initialID: String) {
+    init(initialID: String, onClose: @escaping () -> Void) {
         _currentID = State(initialValue: initialID)
+        self.onClose = onClose
     }
 
     private var items: [PhotoItem] { library.flatItems }
@@ -281,6 +286,9 @@ struct PhotoDetailView: View {
                     starRow(item: item)
                     infoBar(item: item)
                 }
+                .task(id: currentID) {
+                    exif = await AssetEXIF.load(for: item.asset)
+                }
             } else {
                 emptyDetail
             }
@@ -293,7 +301,7 @@ struct PhotoDetailView: View {
     private var detailHeader: some View {
         HStack {
             Button {
-                dismiss()
+                onClose()
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.left")
@@ -429,25 +437,47 @@ struct PhotoDetailView: View {
 
         return VStack(alignment: .leading, spacing: 6) {
             if let date = meta.date {
-                Text(date, format: .dateTime.year().month().day().hour().minute().second())
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.8))
+                row("时间", date.formatted(date: .abbreviated, time: .standard))
             }
-            Text(meta.filename)
-                .font(.caption.monospaced())
-                .foregroundStyle(.white)
-            Text("\(meta.pixelW) × \(meta.pixelH)")
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.7))
+            row("文件", meta.filename)
+            row("分辨率", "\(meta.pixelW) × \(meta.pixelH)")
+            if let size = exif?.fileSizeText {
+                row("大小", size)
+            }
 
-            if infoTab == 2, let loc = meta.location {
-                Text(String(format: "%.4f, %.4f",
-                            loc.coordinate.latitude, loc.coordinate.longitude))
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.7))
+            if infoTab == 2 {
+                if let loc = meta.location {
+                    row("坐标", String(format: "%.4f, %.4f",
+                                       loc.coordinate.latitude, loc.coordinate.longitude))
+                } else {
+                    Text("这张照片没有位置信息")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+            } else {
+                if let cam = exif?.camera { row("相机", cam) }
+                if let lens = exif?.lens { row("镜头", lens) }
+                if let f = exif?.focalLength { row("焦段", f) }
+                if let sh = exif?.shutter { row("快门", sh) }
+                if let ap = exif?.aperture { row("光圈", ap) }
+                if let iso = exif?.iso { row("ISO", iso) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.5))
+                .frame(width: 52, alignment: .leading)
+            Text(value)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.9))
+                .multilineTextAlignment(.leading)
+            Spacer()
+        }
     }
 
     // MARK: 动作
@@ -459,7 +489,7 @@ struct PhotoDetailView: View {
                 .foregroundStyle(.secondary)
             Text("没有可查看的照片")
                 .foregroundStyle(.secondary)
-            Button("返回") { dismiss() }
+            Button("返回") { onClose() }
                 .buttonStyle(.bordered)
         }
     }

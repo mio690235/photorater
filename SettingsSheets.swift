@@ -71,23 +71,32 @@ struct TypeSheetView: View {
                             }
                         }
                     }
-
-                    HStack(spacing: 12) {
-                        Button("全选类型") {
-                            library.setCategories(Set(MediaCategory.allCases))
-                        }
-                        .font(.footnote)
-
-                        Button("清空选择") {
-                            library.setCategories([])
-                        }
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                    }
                 } header: {
                     Text("文件类型")
                 } footer: {
                     Text("可以多选。取消勾选某类后，这类文件不会出现在列表里。")
+                }
+
+                Section {
+                    HStack(spacing: 12) {
+                        Button {
+                            library.setCategories(Set(MediaCategory.allCases))
+                        } label: {
+                            Label("全选类型", systemImage: "checkmark.circle.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.yellow)
+                        .foregroundStyle(.black)
+
+                        Button(role: .cancel) {
+                            library.setCategories([])
+                        } label: {
+                            Label("清空选择", systemImage: "circle")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                } header: {
+                    Text("快捷操作")
                 }
             }
             .navigationTitle("文件类型")

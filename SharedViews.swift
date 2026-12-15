@@ -4,6 +4,7 @@ import PhotosUI
 import UIKit
 import AVKit
 import CoreLocation
+import ImageIO
 
 // MARK: - 按尺寸加载照片
 
@@ -53,12 +54,15 @@ struct ThumbImage: View {
                         .clipped()
                 }
             }
+            .task(id: asset.localIdentifier) {
+                let target = CGSize(width: max(geo.size.width, side) * 3,
+                                     height: max(geo.size.height, side) * 3)
+                image = await ThumbnailLoader.shared.image(for: asset,
+                                                           size: target,
+                                                           highQuality: true)
+            }
         }
         .frame(width: side, height: side)
-        .task(id: asset.localIdentifier) {
-            image = await ThumbnailLoader.shared.image(for: asset,
-                                                       size: CGSize(width: side * 2, height: side * 2))
-        }
     }
 }
 
@@ -143,6 +147,85 @@ struct AssetMeta {
         pixelH = asset.pixelHeight
         date = asset.creationDate
         location = asset.location
+    }
+}
+
+// MARK: - EXIF 读取
+
+struct AssetEXIF {
+    let camera: String?
+    let lens: String?
+    let focalLength: String?
+    let shutter: String?
+    let aperture: String?
+    let iso: String?
+    let fileSizeText: String?
+
+    static func load(for asset: PHAsset) async -> AssetEXIF? {
+        guard asset.mediaType == .image else { return nil }
+        return await withCheckedContinuation { (cont: CheckedContinuation<AssetEXIF?, Never>) in
+            let options = PHImageRequestOptions()
+            options.deliveryMode = .opportunistic
+            options.isNetworkAccessAllowed = true
+
+            PHImageManager.default().requestImageData(for: asset, options: options) { data, _, _, _ in
+                guard let data else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                cont.resume(returning: parse(data: data, asset: asset))
+            }
+        }
+    }
+
+    private static func parse(data: Data, asset: PHAsset) -> AssetEXIF? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
+        else { return nil }
+
+        let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+        let tiff = props[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
+
+        func num(_ key: CFString, _ dict: [String: Any]) -> NSNumber? {
+            dict[key as String] as? NSNumber
+        }
+
+        let make = tiff[kCGImagePropertyTIFFMake as String] as? String
+        let model = tiff[kCGImagePropertyTIFFModel as String] as? String
+        let camera = [make, model].compactMap { $0 }.joined(separator: " ")
+
+        let focal = num(kCGImagePropertyExifFocalLength, exif)
+        let focalText = focal.map { String(format: "%.0fmm", $0.doubleValue) }
+
+        let shutterNum = num(kCGImagePropertyExifExposureTime, exif)
+        let shutterText: String? = shutterNum.map { v in
+            let s = v.doubleValue
+            if s >= 1 { return String(format: "%.1fs", s) }
+            let denom = Int(round(1.0 / s))
+            return "1/\(denom)"
+        }
+
+        let fnum = num(kCGImagePropertyExifFNumber, exif)
+        let apertureText = fnum.map { String(format: "f/%.1f", $0.doubleValue) }
+
+        let iso = num(kCGImagePropertyExifISOSpeedRatings, exif)
+        let isoText = iso.map { "ISO \($0.intValue)" }
+
+        let lens = exif[kCGImagePropertyExifLensModel as String] as? String
+
+        let res = PHAssetResource.assetResources(for: asset).first
+        let sizeText = res?.fileSize.flatMap { byte in
+            if byte >= 1024 * 1024 { return String(format: "%.1fMB", Double(byte) / 1024 / 1024) }
+            return String(format: "%.0fKB", Double(byte) / 1024)
+        }
+
+        return AssetEXIF(camera: camera.isEmpty ? nil : camera,
+                         lens: lens,
+                         focalLength: focalText,
+                         shutter: shutterText,
+                         aperture: apertureText,
+                         iso: isoText,
+                         fileSizeText: sizeText)
     }
 }
 
