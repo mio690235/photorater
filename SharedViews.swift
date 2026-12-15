@@ -173,12 +173,12 @@ struct AssetEXIF {
                     cont.resume(returning: nil)
                     return
                 }
-                cont.resume(returning: parse(data: data, asset: asset))
+                cont.resume(returning: parse(data: data))
             }
         }
     }
 
-    private static func parse(data: Data, asset: PHAsset) -> AssetEXIF? {
+    private static func parse(data: Data) -> AssetEXIF? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
         else { return nil }
@@ -213,11 +213,13 @@ struct AssetEXIF {
 
         let lens = exif[kCGImagePropertyExifLensModel as String] as? String
 
-        let res = PHAssetResource.assetResources(for: asset).first
-        let sizeText = res?.fileSize.flatMap { byte in
-            if byte >= 1024 * 1024 { return String(format: "%.1fMB", Double(byte) / 1024 / 1024) }
-            return String(format: "%.0fKB", Double(byte) / 1024)
-        }
+        let bytes = Int64(data.count)
+        let sizeText: String? = {
+            if bytes >= 1024 * 1024 {
+                return String(format: "%.1fMB", Double(bytes) / 1024 / 1024)
+            }
+            return String(format: "%.0fKB", Double(bytes) / 1024)
+        }()
 
         return AssetEXIF(camera: camera.isEmpty ? nil : camera,
                          lens: lens,
