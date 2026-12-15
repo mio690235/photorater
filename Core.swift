@@ -73,24 +73,6 @@ enum MediaKind: Equatable {
     }
 }
 
-// MARK: - 顶部入口顺序（两页共用，本地记忆）
-
-enum ChipOrder {
-    static let keys = ["album", "interval", "sort", "type"]
-
-    static func load() -> [String] {
-        if let saved = UserDefaults.standard.array(forKey: "chipOrder") as? [String] {
-            let filtered = saved.filter { keys.contains($0) }
-            if Set(filtered) == Set(keys), !filtered.isEmpty { return filtered }
-        }
-        return keys
-    }
-
-    static func save(_ order: [String]) {
-        UserDefaults.standard.set(order, forKey: "chipOrder")
-    }
-}
-
 // MARK: - 数据模型
 
 struct PhotoItem: Identifiable, Hashable {
@@ -105,7 +87,7 @@ struct PhotoItem: Identifiable, Hashable {
 }
 
 enum SortMode: String, CaseIterable, Identifiable {
-    case newest, oldest, random
+    case newest, oldest, name, rating, random
 
     var id: String { rawValue }
 
@@ -113,14 +95,18 @@ enum SortMode: String, CaseIterable, Identifiable {
         switch self {
         case .newest: return "最新在前"
         case .oldest: return "最早在前"
+        case .name: return "文件名"
+        case .rating: return "星级"
         case .random: return "随机"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .newest: return "最新在前（拍摄时间倒序）"
-        case .oldest: return "最早在前（拍摄时间正序）"
+        case .newest: return "拍摄日期（最新在前）"
+        case .oldest: return "拍摄日期（最早在前）"
+        case .name: return "按文件名"
+        case .rating: return "按星级（高分在前）"
         case .random: return "随机打散"
         }
     }
@@ -197,7 +183,6 @@ final class PhotoLibrary: ObservableObject {
     /// 当前浏览顺序（受相册与排序影响）
     @Published private(set) var flatItems: [PhotoItem] = []
     @Published private(set) var indexByID: [String: Int] = [:]
-    @Published private(set) var membersByID: [String: [PhotoItem]] = [:]
     @Published private(set) var dataVersion: Int = 0
     @Published private(set) var loading = false
     @Published var errorMessage: String?
@@ -218,11 +203,10 @@ final class PhotoLibrary: ObservableObject {
         return Set(MediaCategory.allCases)
     }()
 
-    /// 拍摄时间差在这个秒数内视为「相似」，0 表示不分组
-    @Published private(set) var clusterSeconds: Double =
-        (UserDefaults.standard.object(forKey: "clusterSeconds") as? Double) ?? 5
+    /// 由评分页同步进来的星级字典，供「按星级」排序使用
+    @Published var ratingSource: [String: Int] = [:]
 
-    /// 时间倒序的原始序列，聚类与排序都基于它
+    /// 时间倒序的原始序列，过滤与排序都基于它
     private var timeOrdered: [PhotoItem] = []
 
     private var hasAccess: Bool {
@@ -315,7 +299,6 @@ final class PhotoLibrary: ObservableObject {
         Task { @MainActor in
             let items = await Self.classify(result: result)
             self.timeOrdered = items
-            self.buildClusterMap()
             self.applySort()
             self.loading = false
             self.dataVersion += 1
@@ -332,36 +315,6 @@ final class PhotoLibrary: ObservableObject {
             }
             return items
         }.value
-    }
-
-    // MARK: 相似分组（始终按拍摄时间，与展示顺序无关）
-
-    private func buildClusterMap() {
-        guard clusterSeconds > 0 else {
-            membersByID = [:]
-            return
-        }
-        var map: [String: [PhotoItem]] = [:]
-        var current: [PhotoItem] = []
-
-        func flush() {
-            if current.count > 1 {
-                for it in current { map[it.id] = current }
-            }
-            current = []
-        }
-
-        for item in timeOrdered {
-            if let last = current.last,
-               abs(last.creationDate.timeIntervalSince(item.creationDate)) <= clusterSeconds {
-                current.append(item)
-            } else {
-                flush()
-                current = [item]
-            }
-        }
-        flush()
-        membersByID = map
     }
 
     // MARK: 排序
@@ -387,9 +340,21 @@ final class PhotoLibrary: ObservableObject {
     private func applySort() {
         let base = filteredItems
         switch sortMode {
-        case .newest: flatItems = base
-        case .oldest: flatItems = Array(base.reversed())
-        case .random: flatItems = base.shuffled()
+        case .newest:
+            flatItems = base
+        case .oldest:
+            flatItems = Array(base.reversed())
+        case .name:
+            flatItems = base.sorted { Self.filename($0) < Self.filename($1) }
+        case .rating:
+            flatItems = base.sorted {
+                let r0 = ratingSource[$0.id] ?? 0
+                let r1 = ratingSource[$1.id] ?? 0
+                if r0 != r1 { return r0 > r1 }
+                return $0.creationDate > $1.creationDate
+            }
+        case .random:
+            flatItems = base.shuffled()
         }
         var map: [String: Int] = [:]
         map.reserveCapacity(flatItems.count)
@@ -397,13 +362,9 @@ final class PhotoLibrary: ObservableObject {
         indexByID = map
     }
 
-    // MARK: 设置
-
-    func setClusterSeconds(_ seconds: Double) {
-        clusterSeconds = max(0, seconds)
-        UserDefaults.standard.set(clusterSeconds, forKey: "clusterSeconds")
-        buildClusterMap()
-        dataVersion = dataVersion + 1
+    private static func filename(_ item: PhotoItem) -> String {
+        let resources = PHAssetResource.assetResources(for: item.asset)
+        return resources.first?.originalFilename ?? item.asset.localIdentifier
     }
 
     // MARK: 文件类型筛选
@@ -425,7 +386,6 @@ final class PhotoLibrary: ObservableObject {
     }
 
     func setCategories(_ categories: Set<MediaCategory>) {
-        guard !categories.isEmpty else { return }
         enabledCategories = categories
         persistCategories()
         applySort()

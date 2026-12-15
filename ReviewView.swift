@@ -1,81 +1,46 @@
 import SwiftUI
 import Photos
+import UIKit
 
-/// 网格坐标系名称
-let gridSpace = "reviewGrid"
-
-/// 收集每个格子在网格坐标系里的位置，供拖选命中判断使用
-struct CellFrameKey: PreferenceKey {
-    static let defaultValue: [String: CGRect] = [:]
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue()) { _, new in new }
-    }
-}
+// MARK: - 分段显示页（按星级分组，批量删除）
 
 struct ReviewView: View {
     @EnvironmentObject private var library: PhotoLibrary
     @EnvironmentObject private var store: RatingStore
 
-    /// 0 = 未评级，1...5 = 对应星级
-    @State private var filter: Int = 1
     @State private var selection: Set<String> = []
     @State private var confirming = false
     @State private var working = false
-    @State private var showAlbumSheet = false
-    @State private var showTypeSheet = false
-    @State private var cellFrames: [String: CGRect] = [:]
-    @State private var isSelecting = false
-    @State private var selectMode = true
-    @State private var touchedIDs: Set<String> = []
-    @State private var showIntervalSheet = false
-    @State private var showSortSheet = false
+    @State private var smallDensity = false
+    @State private var showAlbum = false
+    @State private var showType = false
+    @State private var showSort = false
 
-    @State private var chipOrder: [String] = ChipOrder.load()
+    private var items: [PhotoItem] { library.flatItems }
 
-    private var candidates: [PhotoItem] {
-        library.flatItems.filter { store.rating(for: $0.id) == filter }
-    }
+    private let groups: [Int] = [0, 1, 2, 3, 4, 5]
 
-    private var allSelected: Bool {
-        !candidates.isEmpty && selection.count == candidates.count
+    private func items(for group: Int) -> [PhotoItem] {
+        items.filter { store.rating(for: $0.id) == group }
     }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                filterBar
+            ZStack {
+                Color.black.ignoresSafeArea()
 
-                if candidates.isEmpty {
-                    Spacer()
-                    VStack(spacing: 8) {
-                        Image(systemName: "tray")
-                            .font(.largeTitle)
-                            .foregroundStyle(.secondary)
-                        Text(filter == 0 ? "这个相册都评过了" : "这个星级下暂时没有照片")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                        Button("调整筛选") { showAlbumSheet = true }
-                            .font(.footnote)
-                    }
-                    Spacer()
-                } else {
+                VStack(spacing: 0) {
+                    topBar
+                    progressLine
                     grid
+                    actionBar
                 }
-
-                actionBar
             }
-            .navigationTitle("按星级清理")
+            .navigationTitle("分段显示")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(allSelected ? "取消全选" : "全选") { toggleAll() }
-                        .disabled(candidates.isEmpty)
-                }
-            }
-            .sheet(isPresented: $showAlbumSheet) { AlbumSheetView() }
-            .sheet(isPresented: $showIntervalSheet) { IntervalSheetView() }
-            .sheet(isPresented: $showSortSheet) { SortSheetView() }
-            .sheet(isPresented: $showTypeSheet) { TypeSheetView() }
+            .sheet(isPresented: $showAlbum) { AlbumSheetView() }
+            .sheet(isPresented: $showType) { TypeSheetView() }
+            .sheet(isPresented: $showSort) { SortSheetView() }
             .alert("删除 \(selection.count) 个文件？", isPresented: $confirming) {
                 Button("删除", role: .destructive) {
                     Task { await performDelete() }
@@ -92,199 +57,166 @@ struct ReviewView: View {
             } message: {
                 Text(library.errorMessage ?? "")
             }
-            .onChange(of: filter) { _ in selection.removeAll() }
             .onChange(of: library.dataVersion) { _ in
                 selection = Set(selection.filter { id in
-                    library.indexByID[id] != nil && store.rating(for: id) == filter
+                    library.indexByID[id] != nil
                 })
             }
         }
     }
 
-    // MARK: 星级筛选
+    // MARK: 顶栏
 
-    private var filterBar: some View {
-        VStack(spacing: 6) {
-            Picker("星级", selection: $filter) {
-                Text("未评").tag(0)
-                ForEach(1...5, id: \.self) { stars in
-                    Text(String(repeating: "★", count: stars)).tag(stars)
+    private var topBar: some View {
+        HStack {
+            Button {
+                showAlbum = true
+            } label: {
+                HStack(spacing: 5) {
+                    Text(library.selectedAlbumTitle)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
                 }
+                .foregroundStyle(.white)
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 12)
 
-            chipRow
-                .padding(.top, 2)
+            Spacer()
 
-            Text("本组 \(candidates.count) 个 · 点选单张，或按住拖过一片连续多选")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .padding(.vertical, 8)
-    }
-
-    private var chipItemsByID: [String: FilterChipItem] {
-        let intervalText = library.clusterSeconds > 0
-            ? "\(Int(library.clusterSeconds)) 秒" : "不分组"
-        let typeText = library.enabledCategories.count == MediaCategory.allCases.count
-            ? "全部" : "\(library.enabledCategories.count) 类"
-
-        return [
-            "album": FilterChipItem(id: "album", label: "相册", value: library.selectedAlbumTitle) {
-                showAlbumSheet = true
-            },
-            "interval": FilterChipItem(id: "interval", label: "间隔", value: intervalText) {
-                showIntervalSheet = true
-            },
-            "sort": FilterChipItem(id: "sort", label: "排序", value: library.sortMode.title) {
-                showSortSheet = true
-            },
-            "type": FilterChipItem(id: "type", label: "类型", value: typeText) {
-                showTypeSheet = true
+            TopIconButton(systemImage: "line.3.horizontal.decrease.circle") { showType = true }
+            TopIconButton(systemImage: "list.bullet") { showSort = true }
+            TopIconButton(systemImage: smallDensity ? "square.grid.3x3" : "square.grid.2x2") {
+                smallDensity.toggle()
             }
-        ]
-    }
-
-    private var chipRow: some View {
-        ChipOrderRow(order: $chipOrder, itemsByID: chipItemsByID) {
-            ChipOrder.save(chipOrder)
         }
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
     }
 
-    // MARK: 网格
+    private var progressLine: some View {
+        let rated = items.filter { store.rating(for: $0.id) > 0 }.count
+        return Text("已评 \(rated) / \(items.count)")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.white.opacity(0.6))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+    }
+
+    // MARK: 分组网格
 
     private var grid: some View {
         ScrollView {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 3),
-                      spacing: 3) {
-                ForEach(candidates) { item in
-                    cell(item)
-                        .contentShape(Rectangle())
-                        .onTapGesture { toggle(item.id) }
-                        .background(
-                            GeometryReader { geo in
-                                Color.clear.preference(
-                                    key: CellFrameKey.self,
-                                    value: [item.id: geo.frame(in: .named(gridSpace))]
-                                )
-                            }
-                        )
+            VStack(spacing: 18) {
+                ForEach(groups, id: \.self) { group in
+                    section(for: group)
                 }
             }
             .padding(3)
-            .coordinateSpace(name: gridSpace)
-            .simultaneousGesture(selectionGesture)
-            .onPreferenceChange(CellFrameKey.self) { frames in
-                cellFrames = frames
-            }
         }
-        .onChange(of: filter) { _ in cellFrames.removeAll() }
-        .onChange(of: library.dataVersion) { _ in cellFrames.removeAll() }
     }
 
-    // MARK: 拖选
+    private func section(for group: Int) -> some View {
+        let list = items(for: group)
+        let ids = list.map { $0.id }
+        let allOn = !list.isEmpty && selection.isSuperset(of: ids)
 
-    /// 先按一下（0.2 秒）进入选择状态，再滑动；直接滑动仍然是滚动列表
-    private var selectionGesture: some Gesture {
-        LongPressGesture(minimumDuration: 0.2)
-            .sequenced(before: DragGesture(minimumDistance: 0,
-                                           coordinateSpace: .named(gridSpace)))
-            .onChanged { value in
-                switch value {
-                case .second(true, let drag):
-                    guard let drag else { return }
-                    if !isSelecting {
-                        beginSelection(at: drag.startLocation)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    if allOn {
+                        selection.subtract(ids)
+                    } else {
+                        selection.formUnion(ids)
                     }
-                    applySelection(at: drag.location)
-                default:
-                    break
+                } label: {
+                    Image(systemName: allOn ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.white)
                 }
-            }
-            .onEnded { _ in
-                isSelecting = false
-                touchedIDs.removeAll()
-            }
-    }
+                .buttonStyle(.plain)
 
-    private func beginSelection(at point: CGPoint) {
-        guard let hit = cellFrames.first(where: { $0.value.contains(point) })?.key else { return }
-        selectMode = !selection.contains(hit)
-        isSelecting = true
-        touchedIDs = []
-        applySelection(at: point)
-    }
+                Text(groupTitle(group))
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.white)
 
-    private func applySelection(at point: CGPoint) {
-        guard isSelecting else { return }
-        for (id, rect) in cellFrames where rect.contains(point) {
-            guard !touchedIDs.contains(id) else { continue }
-            touchedIDs.insert(id)
-            if selectMode {
-                selection.insert(id)
+                Spacer()
+
+                Text("\(list.count)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.5))
+            }
+            .padding(.horizontal, 16)
+
+            if list.isEmpty {
+                Text("暂无照片")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
             } else {
-                selection.remove(id)
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 3),
+                                    count: smallDensity ? 4 : 3),
+                    spacing: 3
+                ) {
+                    ForEach(list) { item in
+                        cell(item)
+                    }
+                }
+                .padding(.horizontal, 3)
             }
         }
+    }
+
+    private func groupTitle(_ group: Int) -> String {
+        group == 0 ? "未评" : "\(group) 星"
     }
 
     private func cell(_ item: PhotoItem) -> some View {
-        let isOn = selection.contains(item.id)
+        let selected = selection.contains(item.id)
+        let stars = store.rating(for: item.id)
 
-        return Color.gray.opacity(0.15)
-            .aspectRatio(1, contentMode: .fit)
-            .overlay {
-                ThumbImage(asset: item.asset, side: 200)
+        return ThumbImage(asset: item.asset, side: 200)
+            .overlay(alignment: .topLeading) {
+                StarBadge(stars: stars).padding(5)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                MediaBadge(kind: item.kind).padding(5)
             }
             .overlay {
-                if isOn {
+                if selected {
                     Rectangle().fill(.blue.opacity(0.3))
                 }
             }
-            .overlay {
-                if item.kind.isVideo {
-                    Image(systemName: "play.circle.fill")
-                        .font(.system(size: 24))
-                        .foregroundStyle(.white.opacity(0.9))
-                }
-            }
             .overlay(alignment: .topTrailing) {
-                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 20))
                     .foregroundStyle(.white)
-                    .background(
-                        Circle().fill(isOn ? Color.blue : Color.black.opacity(0.28))
-                            .padding(1)
-                    )
                     .padding(5)
             }
-            .overlay(alignment: .bottomLeading) {
-                if filter == 0 {
-                    Text("未评")
-                        .font(.system(size: 9, weight: .semibold))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(.black.opacity(0.5), in: Capsule())
-                        .foregroundStyle(.white)
-                        .padding(5)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if selected {
+                    selection.remove(item.id)
+                } else {
+                    selection.insert(item.id)
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
-                MediaBadge(kind: item.kind)
-                    .padding(5)
-            }
-            .clipped()
     }
 
-    // MARK: 底栏
+    // MARK: 操作栏
 
     private var actionBar: some View {
         HStack(spacing: 16) {
-            Text("已选 \(selection.count) 个")
-                .font(.subheadline.monospacedDigit())
+            Button("撤销") {}
+                .disabled(true)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
+
+            Text("已选 \(selection.count)")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.white)
 
             Spacer()
 
@@ -307,22 +239,6 @@ struct ReviewView: View {
     }
 
     // MARK: 动作
-
-    private func toggle(_ id: String) {
-        if selection.contains(id) {
-            selection.remove(id)
-        } else {
-            selection.insert(id)
-        }
-    }
-
-    private func toggleAll() {
-        if allSelected {
-            selection.removeAll()
-        } else {
-            selection = Set(candidates.map(\.id))
-        }
-    }
 
     private func performDelete() async {
         working = true

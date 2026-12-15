@@ -2,219 +2,197 @@ import SwiftUI
 import Photos
 import UIKit
 
+// MARK: - 一级 · 网格评分墙
+
 struct RatingView: View {
     @EnvironmentObject private var library: PhotoLibrary
     @EnvironmentObject private var store: RatingStore
 
-    @State private var currentID: String?
-    @State private var dragOffset: CGFloat = 0
-    @State private var showAlbumSheet = false
-    @State private var showIntervalSheet = false
-    @State private var showSortSheet = false
-    @State private var showTypeSheet = false
-
-    @State private var chipOrder: [String] = ChipOrder.load()
+    @State private var detailID: String?
+    @State private var smallDensity = false
+    @State private var multiMode = false
+    @State private var selection: Set<String> = []
+    @State private var showAlbum = false
+    @State private var showType = false
+    @State private var showSort = false
 
     private var items: [PhotoItem] { library.flatItems }
 
-    /// 当前位置（按 id 反查，排序变化后不失联）
-    private var index: Int {
-        guard let id = currentID, let i = library.indexByID[id] else { return 0 }
-        return i
+    private var ratedCount: Int {
+        items.filter { store.rating(for: $0.id) > 0 }.count
     }
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-
-            if items.isEmpty {
-                emptyState
-            } else {
-                let safeIndex = min(max(index, 0), items.count - 1)
-                let item = items[safeIndex]
-
-                media(for: item)
-                    .offset(x: dragOffset * 0.35)
-                    .gesture(swipe)
-                    .ignoresSafeArea()
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    header(item: item, position: safeIndex + 1)
-                    Spacer()
-                    bottomPanel(item: item)
+                    topBar
+                    progressLine
+
+                    if items.isEmpty {
+                        emptyState
+                    } else {
+                        grid
+                    }
+
+                    if multiMode {
+                        multiBar
+                    }
                 }
             }
-        }
-        .sheet(isPresented: $showAlbumSheet) { AlbumSheetView() }
-        .sheet(isPresented: $showIntervalSheet) { IntervalSheetView() }
-        .sheet(isPresented: $showSortSheet) { SortSheetView() }
-        .sheet(isPresented: $showTypeSheet) { TypeSheetView() }
-        .onAppear {
-            if currentID == nil { currentID = items.first?.id }
-        }
-        .onChange(of: library.dataVersion) { _ in
-            if let id = currentID, library.indexByID[id] != nil { return }
-            currentID = items.first?.id
-        }
-    }
-
-    // MARK: 媒体
-
-    @ViewBuilder
-    private func media(for item: PhotoItem) -> some View {
-        if item.kind.isVideo {
-            VideoPreview(asset: item.asset)
-                .id(item.id)
-        } else if case .live = item.kind {
-            LivePhotoView(asset: item.asset)
-                .id(item.id)
-        } else {
-            AssetImage(asset: item.asset)
-                .id(item.id)
+            .navigationTitle("拣片")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showAlbum) { AlbumSheetView() }
+            .sheet(isPresented: $showType) { TypeSheetView() }
+            .sheet(isPresented: $showSort) { SortSheetView() }
+            .navigationDestination(item: $detailID) { id in
+                PhotoDetailView(initialID: id)
+            }
+            .onChange(of: multiMode) { on in
+                if !on { selection.removeAll() }
+            }
+            .onChange(of: library.dataVersion) { _ in
+                selection = Set(selection.filter { library.indexByID[$0] != nil })
+            }
         }
     }
 
     // MARK: 顶栏
 
-    private func header(item: PhotoItem, position: Int) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(position) / \(items.count)")
-                        .font(.headline.monospacedDigit())
-
-                    if let date = item.asset.creationDate {
-                        Text(date, format: .dateTime.year().month().day().hour().minute())
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.65))
-                    }
+    private var topBar: some View {
+        HStack {
+            Button {
+                showAlbum = true
+            } label: {
+                HStack(spacing: 5) {
+                    Text(library.selectedAlbumTitle)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
                 }
                 .foregroundStyle(.white)
-
-                Spacer()
-
-                MediaBadge(kind: item.kind)
             }
 
-            chipRow
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-    }
+            Spacer()
 
-    // MARK: 顶部入口（可长按拖拽排序，两页共用）
-
-    private var chipItemsByID: [String: FilterChipItem] {
-        let intervalText = library.clusterSeconds > 0
-            ? "\(Int(library.clusterSeconds)) 秒" : "不分组"
-        let typeText = library.enabledCategories.count == MediaCategory.allCases.count
-            ? "全部" : "\(library.enabledCategories.count) 类"
-
-        return [
-            "album": FilterChipItem(id: "album", label: "相册", value: library.selectedAlbumTitle) {
-                showAlbumSheet = true
-            },
-            "interval": FilterChipItem(id: "interval", label: "间隔", value: intervalText) {
-                showIntervalSheet = true
-            },
-            "sort": FilterChipItem(id: "sort", label: "排序", value: library.sortMode.title) {
-                showSortSheet = true
-            },
-            "type": FilterChipItem(id: "type", label: "类型", value: typeText) {
-                showTypeSheet = true
+            TopIconButton(systemImage: "line.3.horizontal.decrease.circle") { showType = true }
+            TopIconButton(systemImage: "list.bullet") { showSort = true }
+            TopIconButton(systemImage: smallDensity ? "square.grid.3x3" : "square.grid.2x2") {
+                smallDensity.toggle()
             }
-        ]
-    }
-
-    private var chipRow: some View {
-        ChipOrderRow(order: $chipOrder, itemsByID: chipItemsByID) {
-            ChipOrder.save(chipOrder)
+            TopIconButton(systemImage: multiMode ? "checkmark.circle.fill" : "checkmark.circle") {
+                multiMode.toggle()
+            }
         }
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
     }
 
-    // MARK: 底栏
+    private var progressLine: some View {
+        Text("已评 \(ratedCount) / \(items.count)")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.white.opacity(0.6))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+    }
 
-    private func bottomPanel(item: PhotoItem) -> some View {
-        let members = library.membersByID[item.id] ?? []
+    // MARK: 网格
 
-        return VStack(spacing: 10) {
-            if members.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(members) { member in
-                            Button {
-                                currentID = member.id
-                            } label: {
-                                ThumbImage(asset: member.asset, side: 52)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 6)
-                                            .stroke(member.id == item.id ? Color.white : Color.clear,
-                                                    lineWidth: 2)
-                                    )
-                                    .opacity(member.id == item.id ? 1 : 0.6)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 16)
+    private var grid: some View {
+        ScrollView {
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 3),
+                                count: smallDensity ? 4 : 3),
+                spacing: 3
+            ) {
+                ForEach(items) { item in
+                    gridCell(item)
                 }
-                Text("这一组 \(members.count) 张相似照片，点小图可以对换着看")
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.55))
             }
-
-            starRow(item: item)
-            navRow
+            .padding(3)
         }
-        .padding(.top, 12)
-        .padding(.bottom, 6)
-        .background(.ultraThinMaterial)
     }
 
-    private func starRow(item: PhotoItem) -> some View {
-        let current = store.rating(for: item.id)
+    private func gridCell(_ item: PhotoItem) -> some View {
+        let selected = selection.contains(item.id)
+        let stars = store.rating(for: item.id)
 
-        return HStack(spacing: 2) {
-            ForEach(1...5, id: \.self) { stars in
+        return ThumbImage(asset: item.asset, side: 200)
+            .overlay(alignment: .topLeading) {
+                StarBadge(stars: stars).padding(5)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                MediaBadge(kind: item.kind).padding(5)
+            }
+            .overlay {
+                if selected {
+                    Rectangle().fill(.blue.opacity(0.3))
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if multiMode {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.white)
+                        .padding(5)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if multiMode {
+                    toggle(item.id)
+                } else {
+                    detailID = item.id
+                }
+            }
+            .onLongPressGesture {
+                guard !multiMode else { return }
+                store.set(1, for: item.id)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+            .onTapGesture(count: 2) {
+                guard !multiMode else { return }
+                store.set(5, for: item.id)
+            }
+    }
+
+    // MARK: 批量操作栏
+
+    private var multiBar: some View {
+        HStack(spacing: 12) {
+            Text("已选 \(selection.count)")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.white)
+
+            Spacer()
+
+            ForEach(1...5, id: \.self) { s in
                 Button {
-                    rate(stars, item: item)
+                    batchRate(s)
                 } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: stars <= current ? "star.fill" : "star")
-                            .font(.system(size: 23, weight: .medium))
-                        Text("\(stars)")
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .foregroundStyle(stars <= current ? Color.yellow : Color.white.opacity(0.72))
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.yellow)
                 }
                 .buttonStyle(.plain)
             }
-        }
-        .padding(.horizontal, 10)
-    }
-
-    private var navRow: some View {
-        HStack(spacing: 26) {
-            Button {
-                step(-1)
-            } label: {
-                Label("上一张", systemImage: "chevron.left")
-            }
-            .disabled(index == 0)
 
             Button {
-                step(1)
+                batchClear()
             } label: {
-                Label("下一张", systemImage: "chevron.right")
+                Image(systemName: "star.slash")
+                    .font(.system(size: 20))
+                    .foregroundStyle(.white)
             }
-            .disabled(index >= items.count - 1)
+            .buttonStyle(.plain)
         }
-        .font(.footnote.weight(.medium))
-        .foregroundStyle(.white.opacity(0.85))
-        .padding(.bottom, 4)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
     }
 
     // MARK: 空状态
@@ -228,7 +206,7 @@ struct RatingView: View {
                 Image(systemName: "photo.on.rectangle.angled")
                     .font(.largeTitle)
                 Text("这个相册或类型下没有可显示的内容")
-                Button("调整筛选") { showAlbumSheet = true }
+                Button("调整筛选") { showAlbum = true }
                     .buttonStyle(.bordered)
                 Button("重新读取") { library.reload() }
                     .buttonStyle(.bordered)
@@ -237,35 +215,262 @@ struct RatingView: View {
         .foregroundStyle(.secondary)
     }
 
-    // MARK: 手势与动作
+    // MARK: 动作
+
+    private func toggle(_ id: String) {
+        if selection.contains(id) {
+            selection.remove(id)
+        } else {
+            selection.insert(id)
+        }
+    }
+
+    private func batchRate(_ stars: Int) {
+        for id in selection { store.set(stars, for: id) }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func batchClear() {
+        for id in selection { store.set(0, for: id) }
+    }
+}
+
+// MARK: - 二级 · 详情
+
+struct PhotoDetailView: View {
+    @EnvironmentObject private var library: PhotoLibrary
+    @EnvironmentObject private var store: RatingStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var currentID: String?
+    @State private var infoTab = 0
+    @State private var infoExpanded = false
+
+    init(initialID: String) {
+        _currentID = State(initialValue: initialID)
+    }
+
+    private var items: [PhotoItem] { library.flatItems }
+
+    private var index: Int {
+        guard let id = currentID, let i = library.indexByID[id] else { return 0 }
+        return i
+    }
+
+    private var current: PhotoItem? {
+        guard items.indices.contains(index) else { return nil }
+        return items[index]
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if let item = current {
+                VStack(spacing: 0) {
+                    detailHeader
+                    media(for: item)
+                    strip
+                    starRow(item: item)
+                    infoBar(item: item)
+                }
+            } else {
+                emptyDetail
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    // MARK: 头部
+
+    private var detailHeader: some View {
+        HStack {
+            Button {
+                dismiss()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 18, weight: .semibold))
+                    Text("返回").font(.system(size: 15))
+                }
+                .foregroundStyle(.white)
+            }
+
+            Spacer()
+
+            Text("信息与评分")
+                .font(.headline)
+                .foregroundStyle(.white)
+
+            Spacer()
+
+            Image(systemName: "chevron.left")
+                .opacity(0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    // MARK: 大图
+
+    @ViewBuilder
+    private func media(for item: PhotoItem) -> some View {
+        ZStack {
+            if item.kind.isVideo {
+                VideoPreview(asset: item.asset)
+            } else if case .live = item.kind {
+                LivePhotoView(asset: item.asset)
+            } else {
+                ZoomableImage(asset: item.asset)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .gesture(swipe)
+    }
+
+    // MARK: 缩略条
+
+    private var strip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(items) { m in
+                    Button {
+                        currentID = m.id
+                    } label: {
+                        ThumbImage(asset: m.asset, side: 56)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(m.id == currentID ? Color.white : Color.clear,
+                                            lineWidth: 2)
+                            )
+                            .opacity(m.id == currentID ? 1 : 0.6)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .frame(height: 64)
+    }
+
+    // MARK: 评分行
+
+    private func starRow(item: PhotoItem) -> some View {
+        let current = store.rating(for: item.id)
+
+        return HStack(spacing: 4) {
+            ForEach(1...5, id: \.self) { s in
+                Button {
+                    if current == s {
+                        store.set(0, for: item.id)
+                    } else {
+                        store.set(s, for: item.id)
+                    }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    Image(systemName: s <= current ? "star.fill" : "star")
+                        .font(.system(size: 26))
+                        .foregroundStyle(s <= current ? .yellow : .white.opacity(0.7))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 10)
+    }
+
+    // MARK: 信息条
+
+    private func infoBar(item: PhotoItem) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 16) {
+                ForEach(0..<3, id: \.self) { t in
+                    Button {
+                        infoTab = t
+                    } label: {
+                        Text(t == 0 ? "信息" : t == 1 ? "元数据" : "位置")
+                            .font(.footnote.weight(t == infoTab ? .semibold : .regular))
+                            .foregroundStyle(t == infoTab ? .yellow : .white.opacity(0.6))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer()
+
+                Button {
+                    infoExpanded.toggle()
+                } label: {
+                    Image(systemName: infoExpanded ? "chevron.down" : "chevron.up")
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+
+            if infoExpanded {
+                infoContent(item: item)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+            }
+        }
+        .background(.ultraThinMaterial)
+    }
+
+    private func infoContent(item: PhotoItem) -> some View {
+        let meta = AssetMeta(item.asset)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            if let date = meta.date {
+                Text(date, format: .dateTime.year().month().day().hour().minute().second())
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.8))
+            }
+            Text(meta.filename)
+                .font(.caption.monospaced())
+                .foregroundStyle(.white)
+            Text("\(meta.pixelW) × \(meta.pixelH)")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.7))
+
+            if infoTab == 2, let loc = meta.location {
+                Text(String(format: "%.4f, %.4f",
+                            loc.coordinate.latitude, loc.coordinate.longitude))
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: 动作
+
+    private var emptyDetail: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "photo")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+            Text("没有可查看的照片")
+                .foregroundStyle(.secondary)
+            Button("返回") { dismiss() }
+                .buttonStyle(.bordered)
+        }
+    }
 
     private var swipe: some Gesture {
         DragGesture(minimumDistance: 20)
-            .onChanged { value in
-                guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                dragOffset = value.translation.width
-            }
-            .onEnded { value in
-                if value.translation.width < -60 {
+            .onEnded { v in
+                if v.translation.width < -60 {
                     step(1)
-                } else if value.translation.width > 60 {
+                } else if v.translation.width > 60 {
                     step(-1)
                 }
-                withAnimation(.easeOut(duration: 0.2)) { dragOffset = 0 }
             }
-    }
-
-    private func rate(_ stars: Int, item: PhotoItem) {
-        store.set(stars, for: item.id)
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        step(1)
     }
 
     private func step(_ delta: Int) {
-        let next = index + delta
-        guard items.indices.contains(next) else { return }
-        withAnimation(.easeOut(duration: 0.18)) {
-            currentID = items[next].id
-        }
+        let n = index + delta
+        guard items.indices.contains(n) else { return }
+        currentID = items[n].id
     }
 }

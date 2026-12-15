@@ -3,6 +3,7 @@ import Photos
 import PhotosUI
 import UIKit
 import AVKit
+import CoreLocation
 
 // MARK: - 按尺寸加载照片
 
@@ -98,6 +99,103 @@ struct MediaBadge: View {
     }
 }
 
+// MARK: - 网格星级角标
+
+struct StarBadge: View {
+    let stars: Int
+
+    var body: some View {
+        if stars > 0 {
+            HStack(spacing: 1) {
+                Image(systemName: "star.fill")
+                    .font(.system(size: 9, weight: .bold))
+                Text("\(stars)")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(.yellow)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(.black.opacity(0.5), in: Capsule())
+        } else {
+            Text("未评")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(.black.opacity(0.5), in: Capsule())
+        }
+    }
+}
+
+// MARK: - 详情元数据
+
+struct AssetMeta {
+    let filename: String
+    let pixelW: Int
+    let pixelH: Int
+    let date: Date?
+    let location: CLLocation?
+
+    init(_ asset: PHAsset) {
+        let res = PHAssetResource.assetResources(for: asset).first
+        filename = res?.originalFilename ?? asset.localIdentifier
+        pixelW = asset.pixelWidth
+        pixelH = asset.pixelHeight
+        date = asset.creationDate
+        location = asset.location
+    }
+}
+
+// MARK: - 可缩放大图（捏合缩放、双击复位）
+
+struct ZoomableImage: View {
+    let asset: PHAsset
+
+    @State private var scale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+
+    var body: some View {
+        AssetImage(asset: asset)
+            .scaleEffect(scale)
+            .offset(offset)
+            .gesture(MagnificationGesture()
+                .onChanged { value in
+                    scale = min(3, max(1, value))
+                })
+            .simultaneousGesture(
+                DragGesture()
+                    .onChanged { value in
+                        guard scale > 1 else { return }
+                        offset = value.translation
+                    }
+            )
+            .onTapGesture(count: 2) { reset() }
+    }
+
+    private func reset() {
+        withAnimation(.easeOut(duration: 0.2)) {
+            scale = 1
+            offset = .zero
+        }
+    }
+}
+
+// MARK: - 顶部图标按钮
+
+struct TopIconButton: View {
+    let systemImage: String
+    let action: () -> Void
+
+    var body: some View {
+        Button { action() } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+        }
+    }
+}
+
 // MARK: - 视频预览
 
 struct VideoPreview: View {
@@ -166,105 +264,11 @@ struct LivePhotoView: UIViewRepresentable {
     }
 }
 
-// MARK: - 顶部入口行（两页复用，可长按拖拽排序）
-
-struct FilterChipItem: Identifiable {
-    let id: String
-    let label: String
-    let value: String
-    let action: () -> Void
-}
-
-struct ChipOrderRow: View {
-    @Binding var order: [String]
-    let itemsByID: [String: FilterChipItem]
-    let onReorder: () -> Void
-
-    @State private var dragID: String?
-    @State private var dragX: CGFloat = 0
-
-    private var items: [FilterChipItem] {
-        order.compactMap { itemsByID[$0] }
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            HStack(spacing: 6) {
-                ForEach(items) { item in
-                    chipView(item, rowWidth: geo.size.width)
-                }
-            }
-        }
-        .frame(height: 30)
-    }
-
-    private func chipView(_ item: FilterChipItem, rowWidth: CGFloat) -> some View {
-        let isDragging = dragID == item.id
-        return HStack(spacing: 4) {
-            Text(item.label)
-                .foregroundStyle(.white.opacity(0.7))
-            Text(item.value)
-                .foregroundStyle(.yellow)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .bold))
-                .foregroundStyle(.white.opacity(0.5))
-        }
-        .font(.system(size: 10, weight: .semibold))
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity)
-        .background(.black.opacity(0.42), in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 0.5))
-        .offset(x: isDragging ? dragX : 0)
-        .scaleEffect(isDragging ? 1.06 : 1)
-        .zIndex(isDragging ? 1 : 0)
-        .onTapGesture { item.action() }
-        .gesture(dragGesture(for: item, rowWidth: rowWidth))
-    }
-
-    private func dragGesture(for item: FilterChipItem, rowWidth: CGFloat) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.4)
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .onChanged { value in
-                switch value {
-                case .first(true):
-                    dragID = item.id
-                    dragX = 0
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                case .second(true, let drag):
-                    guard dragID == item.id else { return }
-                    guard let drag else { return }
-                    let tx = drag.translation.width
-                    let slot = rowWidth / CGFloat(order.count)
-                    var newX = tx
-                    if let idx = order.firstIndex(of: item.id) {
-                        if newX > slot / 2, idx < order.count - 1 {
-                            order.swapAt(idx, idx + 1)
-                            newX -= slot
-                        } else if newX < -slot / 2, idx > 0 {
-                            order.swapAt(idx, idx - 1)
-                            newX += slot
-                        }
-                    }
-                    dragX = newX
-                default:
-                    break
-                }
-            }
-            .onEnded { _ in
-                dragID = nil
-                dragX = 0
-                onReorder()
-            }
-    }
-}
-
 // MARK: - 根视图
 
 struct RootView: View {
     @EnvironmentObject private var library: PhotoLibrary
+    @EnvironmentObject private var store: RatingStore
     @State private var tab = 0
 
     private var hasAccess: Bool {
@@ -279,10 +283,14 @@ struct RootView: View {
                         .tabItem { Label("评分", systemImage: "star") }
                         .tag(0)
                     ReviewView()
-                        .tabItem { Label("筛选删除", systemImage: "trash") }
+                        .tabItem { Label("分段显示", systemImage: "trash") }
                         .tag(1)
                 }
                 .tint(.yellow)
+                .onAppear { library.ratingSource = store.ratings }
+                .onChange(of: store.ratings) { _ in
+                    library.ratingSource = store.ratings
+                }
             } else {
                 PermissionView()
             }
